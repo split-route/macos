@@ -185,6 +185,9 @@ enum TunnelState: String, Codable {
 
 struct Tunnel: Decodable, Identifiable, Equatable {
     var name: String
+    /// The tunnel's row in the settings database: stable across renames, never reused. Credentials and per-run state are
+    /// keyed by it.
+    var rowID: Int64 = 0
     /// The core's protocol name ("openvpn", "vless", ...). Old services send none: OpenVPN.
     var protocolName: String = "openvpn"
     /// The subscription the tunnel came from; nil is the default group.
@@ -220,6 +223,8 @@ struct Tunnel: Decodable, Identifiable, Equatable {
     }
 
     var isActive: Bool { state != .disconnected && state != .failed }
+    /// The core's tunnel ID (`StoreTunnel.coreID`).
+    var coreID: String { "t\(rowID)" }
 }
 
 /// A group of tunnels that came from one URL (Go: api.Subscription). The URL itself stays in the service.

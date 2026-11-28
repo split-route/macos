@@ -461,11 +461,15 @@ final class Store {
         try queue.write { try $0.execute(sql: "UPDATE settings SET selected_tunnel_id = ? WHERE id = 1", arguments: [id]) }
     }
 
-    /// Why a tunnel can't be removed now: it is selected while the VPN is on.
-    func selectedGuard(_ ids: [Int64]) throws {
-        let v = try vpn()
-        if v.on, let s = v.selected, ids.contains(s) {
-            throw StoreError("This server is selected and connected: select another server or disconnect first.")
-        }
+    static let selectedAndConnected = StoreError("This server is selected and connected: select another server or disconnect first.")
+
+    /// Whether one of `ids` is the selected tunnel while the VPN is on: it can't be removed then.
+    func isSelectedWhileOn(_ ids: [Int64]) throws -> Bool { try queue.read { try Store.isSelectedWhileOn($0, ids) } }
+
+    /// Read in the transaction that removes, so the VPN can't be turned on or the tunnel selected between check and delete.
+    static func isSelectedWhileOn(_ db: Database, _ ids: [Int64]) throws -> Bool {
+        guard let r = try Row.fetchOne(db, sql: "SELECT vpn_on, selected_tunnel_id FROM settings WHERE id = 1"), (r["vpn_on"] as Int) == 1,
+              let selected: Int64 = r["selected_tunnel_id"] else { return false }
+        return ids.contains(selected)
     }
 }

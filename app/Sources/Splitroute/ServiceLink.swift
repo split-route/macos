@@ -7,9 +7,9 @@ import Foundation
 final class ServiceLink {
     let store: Store
     let files: AppFiles
-    /// The saved credentials for a tunnel by name: this session's, or the Keychain's. Nil when there are none or the
-    /// server refused them (they are asked for again, never re-sent).
-    var credentials: (String) -> TunnelSecrets? = { _ in nil }
+    /// The credentials for a tunnel by row ID: this session's, or the saved ones. Nil when there are none or the server
+    /// refused them (they are asked for again, never re-sent).
+    var credentials: (Int64) -> TunnelSecrets? = { _ in nil }
 
     /// Set while a connectivity test runs: the service loads every tunnel, OpenVPN ones included.
     var loadAll = false
@@ -22,8 +22,8 @@ final class ServiceLink {
     private var retry = Set<String>()
     /// Tunnels that can't be sent, and why (a saved file that is missing or changed): shown as failed.
     private(set) var problems: [String: String] = [:]
-    /// Tunnels whose credentials went out with the last snapshot.
-    private(set) var sentCredentials = Set<String>()
+    /// Tunnels (row IDs) whose credentials went out with the last snapshot.
+    private(set) var sentCredentials = Set<Int64>()
 
     init(store: Store, files: AppFiles) {
         self.store = store
@@ -47,9 +47,9 @@ final class ServiceLink {
     }
 
     /// What the snapshot needs from the main actor: the retry and load-all asks and the credentials in use.
-    private func inputs() throws -> (retry: Set<String>, loadAll: Bool, suspended: Bool, recordStats: Bool, credentials: [String: TunnelSecrets]) {
-        var creds: [String: TunnelSecrets] = [:]
-        for t in try store.tunnels() where t.isOpenVPN { if let c = credentials(t.name) { creds[t.name] = c } }
+    private func inputs() throws -> (retry: Set<String>, loadAll: Bool, suspended: Bool, recordStats: Bool, credentials: [Int64: TunnelSecrets]) {
+        var creds: [Int64: TunnelSecrets] = [:]
+        for t in try store.tunnels() where t.isOpenVPN { if let c = credentials(t.id) { creds[t.id] = c } }
         return (retry, loadAll, suspended, recordStats, creds)
     }
 
@@ -78,17 +78,17 @@ final class ServiceLink {
     struct Built {
         var snapshot: Snapshot
         var problems: [String: String]
-        var sent: Set<String>
+        var sent: Set<Int64>
     }
 
-    nonisolated static func build(store: Store, files: AppFiles, retry: Set<String>, loadAll: Bool, suspended: Bool = false, recordStats: Bool = false, credentials: [String: TunnelSecrets]) throws -> Built {
+    nonisolated static func build(store: Store, files: AppFiles, retry: Set<String>, loadAll: Bool, suspended: Bool = false, recordStats: Bool = false, credentials: [Int64: TunnelSecrets]) throws -> Built {
         let vpn = try store.vpn()
         let ks = try store.killSwitch()
         let bootstrap = try store.bootstrap()
         let cfg = try store.config()
         let stored = try store.tunnels()
         var problems: [String: String] = [:]
-        var sent = Set<String>()
+        var sent = Set<Int64>()
         var tunnels: [WireTunnel] = []
         for t in stored {
             let data: Data
@@ -106,15 +106,15 @@ final class ServiceLink {
                     }
                 }
                 w.profile = profile
-                if let c = credentials[t.name] {
+                if let c = credentials[t.id] {
                     if t.needsAuth, !(c.username.isEmpty && c.password.isEmpty) {
                         w.username = c.username.nilIfEmpty
                         w.password = c.password.nilIfEmpty
-                        sent.insert(t.name)
+                        sent.insert(t.id)
                     }
                     if t.keyEncrypted, !c.keyPassword.isEmpty {
                         w.keyPassword = c.keyPassword
-                        sent.insert(t.name)
+                        sent.insert(t.id)
                     }
                 }
             } else {

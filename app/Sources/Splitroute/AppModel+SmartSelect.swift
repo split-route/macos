@@ -215,7 +215,7 @@ extension AppModel {
         smartFailures = 0
         smartNote = nil
         guard on else { return }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
+        Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) } // the prompt doesn't hold up the check
         if !vpnOn {
             smartChecking = true
             await setVPN(true)

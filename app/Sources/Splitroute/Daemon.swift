@@ -414,18 +414,26 @@ enum Daemon {
 
     private static let outdated = DaemonError.failed("The service is older than this app. Restart it from Settings (Advanced → Restart service).")
 
+    /// Where the blocking socket calls run. Not the Swift concurrency pool: a test can block its thread for a minute and
+    /// eight run at once, which would take every cooperative thread and stall the rest of the app's async work.
+    private static let io = DispatchQueue(label: "splitroute.service-socket", qos: .userInitiated, attributes: .concurrent)
+
     private static func send(_ req: Request) async throws -> Response {
         // Encoding a big snapshot and decoding a big answer (a list's lines) both happen off the main actor.
-        let resp: Response = try await Task.detached(priority: .userInitiated) {
-            let payload = try JSONEncoder().encode(req) + Data("\n".utf8)
-            let data = try roundTrip(payload)
-            do {
-                return try JSONDecoder().decode(Response.self, from: data)
-            } catch {
-                if req.cmd == "status" { throw DaemonError.outdated }
-                throw DaemonError.failed("Unexpected reply from the service: \(error.localizedDescription)")
+        let resp: Response = try await withCheckedThrowingContinuation { done in
+            io.async {
+                done.resume(with: Result {
+                    let payload = try JSONEncoder().encode(req) + Data("\n".utf8)
+                    let data = try roundTrip(payload)
+                    do {
+                        return try JSONDecoder().decode(Response.self, from: data)
+                    } catch {
+                        if req.cmd == "status" { throw DaemonError.outdated }
+                        throw DaemonError.failed("Unexpected reply from the service: \(error.localizedDescription)")
+                    }
+                })
             }
-        }.value
+        }
         guard resp.ok else {
             let msg = resp.error ?? "unknown error"
             throw msg.hasPrefix("unknown command") ? outdated : DaemonError.failed(msg)
@@ -467,8 +475,12 @@ enum Daemon {
         try payload.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
             var off = 0
             while off < buf.count {
-                let n = write(fd, buf.baseAddress! + off, buf.count - off)
-                if n < 0 { throw posixError("write") }
+                guard let base = buf.baseAddress else { return }
+                let n = write(fd, base + off, buf.count - off)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw posixError("write")
+                }
                 off += n
             }
         }
@@ -481,7 +493,7 @@ enum Daemon {
                 out.append(chunk, count: n)
             } else if n == 0 {
                 return out
-            } else {
+            } else if errno != EINTR {
                 throw posixError("read")
             }
         }

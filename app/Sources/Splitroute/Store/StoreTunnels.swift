@@ -127,8 +127,10 @@ extension Store {
         StoreError("This server is used by the rules \(lists.joined(separator: ", ")); choose another server for them first.")
     }
 
+    /// Refused while a list uses it, or while it is selected and the VPN is on.
     func removeTunnel(_ id: Int64) throws {
         try queue.write { db in
+            guard try !Store.isSelectedWhileOn(db, [id]) else { throw Store.selectedAndConnected }
             let using = try Store.listsUsing(db, id)
             guard using.isEmpty else { throw Store.inUse(using) }
             try db.execute(sql: "DELETE FROM tunnels WHERE id = ?", arguments: [id])
@@ -171,9 +173,14 @@ extension Store {
         return names
     }
 
-    /// Deletes a subscription and its tunnels in one transaction. Refused while a list uses one of them.
+    /// Deletes a subscription and its tunnels in one transaction. Refused while a list uses one of them, or while one of them is
+    /// selected and the VPN is on.
     func removeSubscription(_ id: Int64) throws {
         try queue.write { db in
+            let members = try Int64.fetchAll(db, sql: "SELECT id FROM tunnels WHERE subscription_id = ?", arguments: [id])
+            guard try !Store.isSelectedWhileOn(db, members) else {
+                throw StoreError("The selected server is in this group, and it is connected: select a server outside it or disconnect first.")
+            }
             let using = try Store.listsUsingSubscription(db, id)
             guard using.isEmpty else {
                 throw StoreError("A server of this subscription is used by the rules \(using.joined(separator: ", ")); choose another server for them first.")
@@ -217,6 +224,7 @@ extension Store {
             let n = try Int.fetchOne(db, sql: "SELECT count(*) FROM tunnels") ?? 0
             guard n + sy.add.count - sy.remove.count <= Store.maxTunnels else { throw StoreError("At most \(Store.maxTunnels) servers; remove some first.") }
             let now = Store.stamp()
+            guard try !Store.isSelectedWhileOn(db, sy.remove) else { throw Store.selectedAndConnected }
             for tid in sy.remove {
                 let using = try Store.listsUsing(db, tid)
                 guard using.isEmpty else { throw Store.inUse(using) }

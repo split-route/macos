@@ -2,7 +2,7 @@ import Foundation
 import Design
 
 // Tunnels, subscriptions, the VPN switch. The database holds the metadata, 0600 files hold what a tunnel runs and a
-// subscription's address, the Keychain holds credentials; the service gets all of it in the next snapshot.
+// subscription's address and saved credentials (`SavedCredentials`); the service gets all of it in the next snapshot.
 
 extension TunnelSecrets {
     var isEmpty: Bool { username.isEmpty && password.isEmpty && keyPassword.isEmpty }
@@ -34,18 +34,18 @@ extension AppModel {
 
     // MARK: Credentials
 
-    /// A tunnel waiting for credentials that this run or the Keychain has: they go out with the next snapshot, or, for a
-    /// running tunnel that asks again (a challenge), straight to it. At most once a minute per tunnel, so a denied
-    /// Keychain prompt isn't hammered.
+    /// A tunnel waiting for credentials that this run has or that are saved: they go out with the next snapshot, or, for a
+    /// running tunnel that asks again (a challenge), straight to it. At most once a minute per tunnel, so a server that
+    /// keeps asking isn't hammered.
     func supplyTunnelCredentials() async {
         guard let link else { return }
         for t in tunnels where t.state == .needsAuth {
-            if credentialsRefused.contains(t.name) { continue } // the server refused them: ask, don't re-send
-            if let last = tunnelSupplied[t.name], Date().timeIntervalSince(last) < 60 { continue }
-            tunnelSupplied[t.name] = Date()
-            guard let s = sessionSecrets[t.name] ?? TunnelKeychain.load(t.name), !(s.username.isEmpty && s.password.isEmpty) else { continue }
-            if let id = try? stored(t.name).coreID, link.sentCredentials.contains(t.name) {
-                try? await Daemon.answer(id, username: s.username, password: s.password)
+            if credentialsRefused.contains(t.rowID) { continue } // the server refused them: ask, don't re-send
+            if let last = tunnelSupplied[t.rowID], Date().timeIntervalSince(last) < 60 { continue }
+            tunnelSupplied[t.rowID] = Date()
+            guard let s = sessionSecrets[t.rowID] ?? SavedCredentials.load(t.rowID), !(s.username.isEmpty && s.password.isEmpty) else { continue }
+            if link.sentCredentials.contains(t.rowID) {
+                try? await Daemon.answer(t.coreID, username: s.username, password: s.password)
             } else {
                 link.markDirty()
             }
@@ -54,16 +54,13 @@ extension AppModel {
 
     /// Connecting needs a prompt when the profile wants credentials and none are saved.
     func needsCredentialPrompt(_ t: Tunnel) -> Bool {
-        (t.needsAuth || t.keyEncrypted) && sessionSecrets[t.name] == nil && TunnelKeychain.load(t.name) == nil
+        (t.needsAuth || t.keyEncrypted) && sessionSecrets[t.rowID] == nil && SavedCredentials.load(t.rowID) == nil
     }
 
     func connectTunnel(_ t: Tunnel, secrets: TunnelSecrets? = nil, remember: Bool = false) async {
-        if let secrets {
-            if remember { TunnelKeychain.save(t.name, secrets) } else { sessionSecrets[t.name] = secrets }
-            credentialsRefused.remove(t.name) // new credentials from the user
-        }
+        if let secrets { keep(secrets, for: t, remember: remember) }
         errors["tunnel:\(t.name)"] = nil
-        if let id = try? stored(t.name).coreID { link?.retry(id) }
+        link?.retry(t.coreID)
         await changed()
         await followTunnel(t.name)
     }
@@ -84,10 +81,7 @@ extension AppModel {
         } else if let secrets, t.isActive {
             await answerCredentials(t, secrets: secrets, remember: remember)
         } else {
-            if let secrets {
-                if remember { TunnelKeychain.save(t.name, secrets) } else { sessionSecrets[t.name] = secrets }
-                credentialsRefused.remove(t.name)
-            }
+            if let secrets { keep(secrets, for: t, remember: remember) }
             await changed()
         }
         if let moved { Task { await self.locateServers([moved]) } } // the server it points to changed (the service has the snapshot now)
@@ -96,13 +90,26 @@ extension AppModel {
 
     /// Credentials for a tunnel that is running and asks for them (a challenge), or that waits for them.
     func answerCredentials(_ t: Tunnel, secrets: TunnelSecrets, remember: Bool) async {
-        if remember { TunnelKeychain.save(t.name, secrets) } else { sessionSecrets[t.name] = secrets }
-        credentialsRefused.remove(t.name)
-        if t.state == .needsAuth, let id = try? stored(t.name).coreID, link?.sentCredentials.contains(t.name) == true {
-            try? await Daemon.answer(id, username: secrets.username, password: secrets.password)
+        keep(secrets, for: t, remember: remember)
+        if t.state == .needsAuth, link?.sentCredentials.contains(t.rowID) == true {
+            try? await Daemon.answer(t.coreID, username: secrets.username, password: secrets.password)
         } else {
             await changed()
         }
+    }
+
+    /// Keeps what the person typed: saved, or for this run only. New credentials may be sent even if the server refused the
+    /// old ones.
+    private func keep(_ secrets: TunnelSecrets, for t: Tunnel, remember: Bool) {
+        if remember { SavedCredentials.save(t.rowID, secrets) } else { sessionSecrets[t.rowID] = secrets }
+        credentialsRefused.remove(t.rowID)
+    }
+
+    /// Drops what this run kept for a removed tunnel.
+    private func forgetSession(_ id: Int64) {
+        sessionSecrets[id] = nil
+        tunnelSupplied[id] = nil
+        credentialsRefused.remove(id)
     }
 
     /// Re-reads the tunnel every second until it settles, so the switch reflects the progress.
@@ -182,7 +189,7 @@ extension AppModel {
     func selectTunnel(_ t: Tunnel) async -> Bool {
         errors["tunnel:\(t.name)"] = nil
         let refused = t.state == .failed && Self.credentialsRefused(t.error)
-        if refused { credentialsRefused.insert(t.name) }
+        if refused { credentialsRefused.insert(t.rowID) }
         do {
             let st = try stored(t.name)
             try store?.setSelected(st.id)
@@ -257,12 +264,12 @@ extension AppModel {
         // instead of when the slowest one is. A preset address goes to OpenVPN tunnels as "none": the service then uses
         // an IP address, because a name would be looked up through the selected tunnel.
         var ids = all.map(\.coreID).makeIterator()
-        let one: @Sendable (String) async -> (String, WireTest?, Error?) = { id in
+        let measure: @Sendable (String) async -> (String, WireTest?, Error?) = { id in
             let address = (isOpenVPN[id] == true && presets.contains(url)) ? nil : url
             do { return (id, try await Daemon.test([id], method: method.rawValue, url: address, timeout: timeout)[id], nil) } catch { return (id, nil, error) }
         }
         await withTaskGroup(of: (String, WireTest?, Error?).self) { group in
-            for _ in 0..<8 { if let id = ids.next() { group.addTask { await one(id) } } }
+            for _ in 0..<8 { if let id = ids.next() { group.addTask { await measure(id) } } }
             for await (id, r, err) in group {
                 // The connection was turned off in the middle of the test: stop, and don't record the answers it caused.
                 if !direct && !vpnOn || r?.error == Self.vpnOffMessage { group.cancelAll(); break }
@@ -278,7 +285,7 @@ extension AppModel {
                     default: testResults[name] = r.error.map { .failed($0, detail: r.detail?.nilIfEmpty) } ?? .ms(r.ms ?? 0)
                     }
                 }
-                if let next = ids.next() { group.addTask { await one(next) } }
+                if let next = ids.next() { group.addTask { await measure(next) } }
             }
         }
         if one == nil, group == nil, errors["test"] == nil, vpnOn { Task { await self.smartApplyAfterTest() } } // Smart Select: move to the fastest
@@ -307,7 +314,7 @@ extension AppModel {
                 self.files.removeTunnelFiles(added.id)
                 throw error
             }
-            if let secrets, !secrets.isEmpty { TunnelKeychain.save(added.name, secrets) }
+            if let secrets, !secrets.isEmpty { SavedCredentials.save(added.id, secrets) }
             newID = added.id
         }
         if e == nil, let id = newID { Task { await self.locateServers([id]) } } // attempt() has sent the snapshot that holds it
@@ -389,18 +396,17 @@ extension AppModel {
         errors["tunnel:\(name)"] = await attempt {
             guard let store = self.store else { return }
             let t = try self.stored(name)
-            try store.selectedGuard([t.id])
-            try store.removeTunnel(t.id) // refuses while a list uses it
+            try store.removeTunnel(t.id) // refuses while a list uses it or it is selected and connected
             self.files.removeTunnelFiles(t.id)
-            TunnelKeychain.delete(name)
+            SavedCredentials.delete(t.id)
+            self.forgetSession(t.id)
         }
     }
 
     func renameTunnel(_ name: String, to new: String) async -> String? {
         await attempt {
             let t = try self.stored(name)
-            try self.store?.renameTunnel(t.id, to: new)
-            TunnelKeychain.rename(name, to: Store.cleanName(new))
+            try self.store?.renameTunnel(t.id, to: new) // credentials and session state are keyed by the row: nothing moves
         }
     }
 
@@ -414,11 +420,8 @@ extension AppModel {
             guard let store = self.store else { return }
             let sub = try self.subscription(name)
             let ts = try store.tunnels().filter { $0.subscriptionID == sub.id }
-            do { try store.selectedGuard(ts.map(\.id)) } catch {
-                throw StoreError("The selected server is in this group, and it is connected: select a server outside it or disconnect first.")
-            }
-            try store.removeSubscription(sub.id) // refuses while a list uses one of its tunnels
-            for t in ts { self.files.removeTunnelFiles(t.id); TunnelKeychain.delete(t.name) }
+            try store.removeSubscription(sub.id) // refuses while a list uses one of its tunnels or the selected one is connected
+            for t in ts { self.files.removeTunnelFiles(t.id); SavedCredentials.delete(t.id); self.forgetSession(t.id) }
             self.files.removeSubscriptionFiles(sub.id)
         }
         if e == nil { forgetCollapsed(name) }
@@ -530,7 +533,7 @@ extension AppModel {
         var kept = 0
         for (j, t) in existing.enumerated() where !used[j] {
             let inUse = !(try store.listsUsing(tunnel: t.id)).isEmpty
-            if inUse || (try? store.selectedGuard([t.id])) == nil { kept += 1; continue }
+            if try inUse || store.isSelectedWhileOn([t.id]) { kept += 1; continue }
             sy.remove.append(t.id)
         }
         // Changed options are written beside the old file and renamed in after the commit, so a failure never leaves a
@@ -560,7 +563,7 @@ extension AppModel {
             guard let t = byID[id] else { continue }
             _ = try? FileManager.default.replaceItemAt(files.tunnelFile(t), withItemAt: newFile(t)) // the hash check refuses it until the next update if this fails
         }
-        for id in sy.remove { files.removeTunnelFiles(id); if let t = byID[id] { TunnelKeychain.delete(t.name) } }
+        for id in sy.remove { files.removeTunnelFiles(id); SavedCredentials.delete(id); forgetSession(id) }
         files.saveUsage(sub.id, usage)
         res.added = sy.add.count
         res.updated = sy.update.count

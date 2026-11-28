@@ -44,7 +44,7 @@ final class ServiceLinkTests: XCTestCase {
     func testSnapshotMatchesTheServicesContract() throws {
         let (s, files, link) = try make()
         let proxy = try add(s, files, "Proxy", kind: "vless", source: #"{"type":"vless","server":"example.com","server_port":443}"#)
-        _ = try add(s, files, "Work", kind: "openvpn", source: "client\n", needsAuth: true)
+        let work = try add(s, files, "Work", kind: "openvpn", source: "client\n", needsAuth: true)
         try s.setSelected(proxy.id)
         try s.setVPN(on: true)
         try s.update { c in
@@ -59,13 +59,13 @@ final class ServiceLinkTests: XCTestCase {
             return try c.settingRules("Work list", work)
         }
         try s.update { try $0.removing("ir-cidr") }
-        link.credentials = { $0 == "Work" ? TunnelSecrets(username: "alice", password: "pw", keyPassword: "") : nil }
+        link.credentials = { $0 == work.id ? TunnelSecrets(username: "alice", password: "pw", keyPassword: "") : nil }
         link.retry("*")
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
         let json = String(decoding: try enc.encode(try link.snapshot()), as: UTF8.self)
         XCTAssertEqual(json, Self.goldenSnapshot)
-        XCTAssertEqual(link.sentCredentials, ["Work"])
+        XCTAssertEqual(link.sentCredentials, [work.id])
     }
 
     func testKillSwitchIsSentOnlyWhenOnAndTheLANFlagOnlyWithIt() throws {
@@ -137,5 +137,25 @@ final class StatusDecodeTests: XCTestCase {
         let s = try JSONDecoder().decode(ServiceStatus.self, from: Data(json.utf8))
         XCTAssertEqual(s.lists, [])
         XCTAssertTrue(s.tunnels.isEmpty)
+    }
+}
+
+final class SavedCredentialsTests: XCTestCase {
+    /// Credentials saved by name (before 0.11) move to their tunnel's folder; a file whose tunnel is gone is dropped.
+    func testNamedFilesMoveToTheirTunnel() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = AppFiles(root: root)
+        let old = root.appendingPathComponent("credentials")
+        let saved = try JSONEncoder().encode(TunnelSecrets(username: "alice", password: "pw", keyPassword: ""))
+        try files.writePrivate(saved, to: old.appendingPathComponent(AppFiles.sha256(Data("Work".utf8)) + ".json"))
+        try files.writePrivate(saved, to: old.appendingPathComponent(AppFiles.sha256(Data("Gone".utf8)) + ".json"))
+        let work = StoreTunnel(id: 7, name: "Work", kind: "openvpn", sha: String(repeating: "0", count: 64))
+        SavedCredentials.migrateNamedFiles([work], files: files)
+        let moved = try Data(contentsOf: SavedCredentials.file(7, in: files))
+        XCTAssertEqual(try JSONDecoder().decode(TunnelSecrets.self, from: moved).username, "alice")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path), "the old folder goes once everything moved")
+        SavedCredentials.migrateNamedFiles([work], files: files) // a second launch changes nothing
+        XCTAssertNotNil(try? Data(contentsOf: SavedCredentials.file(7, in: files)))
     }
 }

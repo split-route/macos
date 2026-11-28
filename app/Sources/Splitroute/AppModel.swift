@@ -89,11 +89,11 @@ final class AppModel: ObservableObject {
     var alwaysOnHandled = false
     var automationStarted = false
     private var transports: [String: String?] = [:]
-    /// Credentials the user typed without saving them: kept for this run only.
-    var sessionSecrets: [String: TunnelSecrets] = [:]
-    var tunnelSupplied: [String: Date] = [:]
-    /// Tunnels whose saved credentials the server refused: they are asked for again, never re-sent.
-    var credentialsRefused: Set<String> = []
+    /// Credentials the user typed without saving them, by tunnel row ID: kept for this run only.
+    var sessionSecrets: [Int64: TunnelSecrets] = [:]
+    var tunnelSupplied: [Int64: Date] = [:]
+    /// Tunnels (row IDs) whose saved credentials the server refused: they are asked for again, never re-sent.
+    var credentialsRefused: Set<Int64> = []
 
     private static let pollInterval: UInt64 = 5_000_000_000
     /// How old the release lists may get before the next refresh (Settings > Connection).
@@ -108,11 +108,12 @@ final class AppModel: ObservableObject {
             store = s
             link = l
             l.recordStats = Prefs.bool(Prefs.recordStats, true)
-            l.credentials = { [weak self] name in
+            l.credentials = { [weak self] id in
                 guard let self else { return nil }
-                if self.credentialsRefused.contains(name) { return nil }
-                return self.sessionSecrets[name] ?? TunnelKeychain.load(name)
+                if self.credentialsRefused.contains(id) { return nil }
+                return self.sessionSecrets[id] ?? SavedCredentials.load(id)
             }
+            SavedCredentials.migrateNamedFiles(try s.tunnels(), files: files)
             reloadLocal()
             restoreUpdateState()
         } catch {
@@ -314,6 +315,7 @@ final class AppModel: ObservableObject {
             var tn = Tunnel(name: t.name, protocolName: t.kind, group: t.subscriptionID.flatMap { groups[$0] }, warning: t.warning.nilIfEmpty, transport: transport(of: t),
                             remotes: t.remotes.isEmpty ? nil : t.remotes, serverOverride: t.serverOverride, needsAuth: t.needsAuth, keyEncrypted: t.keyEncrypted,
                             autoConnect: t.autoConnect, state: ws?.state ?? .disconnected)
+            tn.rowID = t.id
             tn.note = t.note
             tn.country = t.country
             if let ws { (tn.error, tn.need, tn.localIP, tn.remoteIP, tn.since) = (ws.error?.nilIfEmpty, ws.need?.nilIfEmpty, ws.localIP?.nilIfEmpty, ws.remoteIP?.nilIfEmpty, ws.since) }

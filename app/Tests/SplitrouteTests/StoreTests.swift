@@ -377,9 +377,18 @@ final class StoreTests: XCTestCase {
         let s = try newStore()
         let t = try s.addTunnels([tunnel("A")]).tunnels[0]
         try s.setSelected(t.id)
-        XCTAssertNoThrow(try s.selectedGuard([t.id])) // the VPN is off
+        XCTAssertFalse(try s.isSelectedWhileOn([t.id])) // the VPN is off
         try s.setVPN(on: true)
-        XCTAssertThrowsError(try s.selectedGuard([t.id]))
+        XCTAssertTrue(try s.isSelectedWhileOn([t.id]))
+        XCTAssertThrowsError(try s.removeTunnel(t.id), "the removal itself refuses, not only a check before it")
+        XCTAssertEqual(try s.tunnels().count, 1)
+        let (sub, members) = try s.addTunnels([tunnel("B")], subscription: "P")
+        try s.setSelected(members[0].id)
+        XCTAssertThrowsError(try s.removeSubscription(sub!.id))
+        var sy = Store.Sync()
+        sy.remove = [members[0].id]
+        XCTAssertThrowsError(try s.sync(subscription: sub!.id, sy) { _ in }, "a sync never drops the connected server")
+        XCTAssertEqual(try s.tunnels().count, 2)
     }
 
     func testSyncKeepsIdentitiesAndRefusesToDropATunnelAListUses() throws {

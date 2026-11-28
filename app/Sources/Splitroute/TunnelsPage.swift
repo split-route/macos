@@ -591,7 +591,7 @@ struct EditServerSheet: View {
         .font(TypeScale.body)
         .foregroundStyle(Palette.ink.color)
         .onAppear {
-            secrets = TunnelKeychain.load(tunnel.name) ?? TunnelSecrets()
+            secrets = SavedCredentials.load(tunnel.rowID) ?? TunnelSecrets()
             server = tunnel.serverOverride
         }
     }
