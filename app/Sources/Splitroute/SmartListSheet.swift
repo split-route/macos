@@ -173,8 +173,7 @@ struct SmartScopeMenu: View {
             }
         }
         .sheet(item: $sheet) { mode in SmartListSheet(mode: mode).environmentObject(model).glassSheet() }
-        .confirmationDialog("Delete the list “\(deleting?.name ?? "")”?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                            presenting: deleting) { l in
+        .confirmationDialog(deleteTitle, isPresented: deleteShown, presenting: deleting) { l in
             Button("Delete", role: .destructive) {
                 SmartLists.save(lists.filter { $0.id != l.id })
                 if SmartLists.listID(in: scope) == l.id { scope = "all" }
@@ -185,4 +184,9 @@ struct SmartScopeMenu: View {
         .help("Where Smart Select looks for a better server")
         .accessibilityLabel("Smart Select servers")
     }
+
+    // Kept out of `body`: inline, the release build's type checker gave up on this expression ("unable to type-check in
+    // reasonable time") on the CI runner.
+    private var deleteTitle: String { "Delete the list “\(deleting?.name ?? "")”?" }
+    private var deleteShown: Binding<Bool> { Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }) }
 }
