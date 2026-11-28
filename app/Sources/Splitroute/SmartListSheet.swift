@@ -153,25 +153,41 @@ struct SmartScopeMenu: View {
         .buttonStyle(.plain).help(help).accessibilityLabel(help)
     }
 
-    var body: some View {
-        SelectMenu(title: label(selected), options: [.all, .group] + lists.map { Choice.list($0.id) } + [.new], label: label, selected: selected,
-                   dot: { $0 == selected ? Accent.color : .clear },
-                   group: { c in if case .list = c { return "Custom lists" } else if c == .new { return "Custom lists" } else { return nil } },
-                   maxTitleWidth: 150, compact: true, checkmark: false, titleDot: false, symbol: { $0 == .new ? "plus" : nil },
-                   accessory: { c, close in
-                       guard case .list(let id) = c, let l = lists.first(where: { $0.id == id }) else { return nil }
-                       return AnyView(HStack(spacing: 4) {
-                           iconButton("pencil", "Edit “\(l.name)”") { close(); sheet = .edit(id) }
-                           iconButton("trash", "Delete “\(l.name)”") { close(); deleting = l }
-                       })
-                   }) { c in
-            switch c {
-            case .all: scope = "all"
-            case .group: scope = "group"
-            case .list(let id): scope = SmartLists.scopeValue(id)
-            case .new: sheet = .new
-            }
+    // The menu's pieces are typed functions, not closures inline in `body`: inline, the CI runner's type checker gave up on the
+    // expression ("unable to type-check in reasonable time").
+    private var options: [Choice] {
+        var o: [Choice] = [.all, .group]
+        o += lists.map { Choice.list($0.id) }
+        o.append(.new)
+        return o
+    }
+    private func dot(_ c: Choice) -> Color { c == selected ? Accent.color : .clear }
+    private func group(_ c: Choice) -> String? {
+        switch c {
+        case .list, .new: return "Custom lists"
+        case .all, .group: return nil
         }
+    }
+    private func symbol(_ c: Choice) -> String? { c == .new ? "plus" : nil }
+    private func accessory(_ c: Choice, _ close: @escaping () -> Void) -> AnyView? {
+        guard case .list(let id) = c, let l = lists.first(where: { $0.id == id }) else { return nil }
+        return AnyView(HStack(spacing: 4) {
+            iconButton("pencil", "Edit “\(l.name)”") { close(); sheet = .edit(id) }
+            iconButton("trash", "Delete “\(l.name)”") { close(); deleting = l }
+        })
+    }
+    private func choose(_ c: Choice) {
+        switch c {
+        case .all: scope = "all"
+        case .group: scope = "group"
+        case .list(let id): scope = SmartLists.scopeValue(id)
+        case .new: sheet = .new
+        }
+    }
+
+    var body: some View {
+        SelectMenu(title: label(selected), options: options, label: label, selected: selected, dot: dot, group: group,
+                   maxTitleWidth: 150, compact: true, checkmark: false, titleDot: false, symbol: symbol, accessory: accessory, onSelect: choose)
         .sheet(item: $sheet) { mode in SmartListSheet(mode: mode).environmentObject(model).glassSheet() }
         .confirmationDialog(deleteTitle, isPresented: deleteShown, presenting: deleting) { l in
             Button("Delete", role: .destructive) {
