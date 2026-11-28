@@ -5,6 +5,7 @@ import SwiftUI
 /// Anything that needs a sheet (credentials) opens the window on the right page.
 struct MenuPopover: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var updater: AppUpdater
     let openApp: (Destination) -> Void
     let quit: () -> Void
     /// Reports the content's size, so the panel around it can follow when a row appears or goes.
@@ -43,9 +44,9 @@ struct MenuPopover: View {
                 .padding(.horizontal, Space.l).padding(.vertical, Space.m)
             }
             // Found, downloaded or not: the click opens General, where the row has Download, or Install once it is staged.
-            if let v = model.stagedUpdate {
+            if let v = updater.stagedUpdate {
                 MenuItem("Install newer version (\(v))", dot: Palette.success.color) { openApp(.application) }
-            } else if let r = model.newerRelease {
+            } else if let r = updater.newerRelease {
                 MenuItem("Newer version is available (\(r.version))", dot: Palette.success.color) { openApp(.application) }
             }
             MenuItem("Open Splitroute") { openApp(.home) }

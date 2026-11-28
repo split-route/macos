@@ -25,14 +25,8 @@ final class AppModel: ObservableObject {
     @Published var testResults: [String: TunnelTest] = [:]
     @Published var testing = false
     @Published var busy = false
-    /// A newer release of the app than this one, once a check found it; and the state of a check the user asked for.
-    @Published var newerRelease: AppUpdate.Release?
-    @Published var checkingUpdate = false
-    /// The update's download: a fraction or the reason it failed; nil when none is running. `stagedUpdate` is the version
-    /// downloaded, checked and waiting to be installed. `confirmingInstall` asks the General page to confirm installing it.
-    @Published var updateDownload: Fetch.DownloadState?
-    @Published var stagedUpdate: String?
-    @Published var confirmingInstall = false
+    /// App updates: their own observable object, so a download's progress redraws only the views that show it.
+    let updater = AppUpdater()
     /// The address the internet sees through the active server, and its country; nil until looked up.
     @Published var exitInfo: ExitInfo?
     @Published var exitLookupFailed = false
@@ -43,7 +37,6 @@ final class AppModel: ObservableObject {
     @Published var statsRevision = 0
     /// A section the next settings page should scroll to (a button elsewhere set it); the page clears it.
     @Published var settingsScrollTarget: String?
-    @Published var updateCheckNote: String?
     /// Switches whose change is being applied by the service ("vpn", "killswitch", "routing"): a spinner shows beside each.
     @Published var pending: Set<String> = []
     /// What is typed in each page's search field ("servers", "lists"): kept while you visit another page.
@@ -67,13 +60,11 @@ final class AppModel: ObservableObject {
     /// The first refresh after launch is the "update on open" one.
     var listsOpenHandled = false
     var subsOpenHandled = false
-    var updateOpenHandled = false
     var locating = false
     var statsPrunedDay: Int?
     /// When each subscription was last tried by the schedule, so a failing one isn't hammered.
     var subsAttempt: [Int64: Date] = [:]
     var sleepSuspended = false
-    var updateAttempt: Date?
     var exitKey: String?
     // Smart Select (AppModel+SmartSelect.swift)
     var lastProbe = Date.distantPast
@@ -115,7 +106,6 @@ final class AppModel: ObservableObject {
             }
             SavedCredentials.migrateNamedFiles(try s.tunnels(), files: files)
             reloadLocal()
-            restoreUpdateState()
         } catch {
             actionError = "Splitroute's settings can't be opened: \(error.localizedDescription)"
         }

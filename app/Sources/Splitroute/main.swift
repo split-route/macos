@@ -55,7 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 openApp: { [weak self] page in self?.menuPanel.close(); self?.show(page: page) },
                 quit: { [weak self] in self?.menuPanel.close(); self?.quit() },
                 onSize: onSize
-            ).environmentObject(self.model)
+            ).environmentObject(self.model).environmentObject(self.model.updater)
         }
         model.$status.combineLatest(model.$connError)
             .receive(on: RunLoop.main)
@@ -71,7 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
             openSettings()
-            let pop = AnyView(MenuPopover(openApp: { _ in }, quit: {}).environmentObject(model))
+            let pop = AnyView(MenuPopover(openApp: { _ in }, quit: {}).environmentObject(model).environmentObject(model.updater))
             Task { if let w = settingsWindow { await snapshotSettings(w, model: model, popover: pop, to: args[i + 1]) } }
         }
         // `--page lists` opens the window on that page (window captures for UI review).
@@ -165,7 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             w.isOpaque = false
             w.isReleasedWhenClosed = false
             w.delegate = self
-            w.contentViewController = NSHostingController(rootView: SettingsView().environmentObject(model))
+            w.contentViewController = NSHostingController(rootView: SettingsView().environmentObject(model).environmentObject(model.updater))
             w.setContentSize(NSSize(width: 936, height: 630))
             w.center()
             w.setFrameAutosaveName("Settings4") // a new name, so the default size below applies once

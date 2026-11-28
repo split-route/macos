@@ -456,8 +456,10 @@ enum ServiceClient {
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let path = Array(socketPath.utf8)
+        // A path that doesn't fit would be cut short and connect to whatever the shorter path names.
+        guard path.count < MemoryLayout.size(ofValue: addr.sun_path) else { throw ServiceError.failed("The service's socket path is too long: \(socketPath)") }
         withUnsafeMutableBytes(of: &addr.sun_path) { buf in
-            for (i, b) in path.prefix(buf.count - 1).enumerated() { buf[i] = b }
+            for (i, b) in path.enumerated() { buf[i] = b }
         }
         let rc = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
