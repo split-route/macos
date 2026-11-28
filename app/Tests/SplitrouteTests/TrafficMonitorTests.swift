@@ -20,6 +20,15 @@ final class TrafficMonitorTests: XCTestCase {
         XCTAssertEqual(polled.count, 13, "a minute of five-second samples is thirteen, not sixty-one")
         XCTAssertEqual(polled.last?.down, 29)
     }
+
+    /// The legend's figure is the average of three seconds ending on a 3-second boundary, so it holds between boundaries.
+    func testTheLegendStepsEveryThreeSeconds() {
+        let s = (0..<8).map { TrafficMonitor.Sample(time: Date(timeIntervalSince1970: Double($0)), down: Double($0), up: 1) }
+        XCTAssertEqual(TrafficMonitor.stepped(s)?.down, 5, "seconds 4, 5 and 6: 6 is the newest boundary")
+        XCTAssertEqual(TrafficMonitor.stepped(Array(s.prefix(6)))?.down, 2, "seconds 1, 2 and 3 until 6 arrives")
+        XCTAssertEqual(TrafficMonitor.stepped(Array(s.prefix(2)))?.down, 0, "second 0 alone when it is all there is")
+        XCTAssertEqual(TrafficMonitor.stepped([s[1], s[2]])?.down, 2, "no boundary yet: the latest")
+    }
 }
 
 final class SpeedTextTests: XCTestCase {

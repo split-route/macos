@@ -66,3 +66,22 @@ func TestTrafficLogForgetsWhatIsOlderThan92Days(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// The speeds are the engine's own bytes over the time between samples, both classes together; the first sample of an engine start
+// has nothing to measure from, and a long gap (the service was stuck) is not turned into one huge second.
+func TestTrafficLogSpeeds(t *testing.T) {
+	l := newTrafficLog()
+	start := time.UnixMilli(1_000)
+	l.add(at(100), core.Stats{Since: start, ProxyDown: 1000})
+	l.add(at(101), core.Stats{Since: start, ProxyDown: 3000, DirectDown: 500, ProxyUp: 40})
+	l.add(at(102), core.Stats{Since: start, ProxyDown: 3000, DirectDown: 500, ProxyUp: 40})
+	l.add(at(120), core.Stats{Since: start, ProxyDown: 9_000_000})          // 18 s without a sample
+	l.add(at(121), core.Stats{Since: time.UnixMilli(2_000), ProxyDown: 10}) // a new engine start
+	got := l.speedsSince(0)
+	if len(got) != 2 || got[0].Down != 2500 || got[0].Up != 40 || got[1].Down != 0 {
+		t.Fatalf("%+v", got)
+	}
+	if n := len(l.speedsSince(101_000)); n != 1 {
+		t.Errorf("after the first sample: %d", n)
+	}
+}

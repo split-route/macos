@@ -105,6 +105,14 @@ func (a *app) Traffic(sinceBucket int64) (api.Traffic, bool) {
 	return api.Traffic{Buckets: a.traffic.since(sinceBucket)}, true
 }
 
+// Speeds are the per-second rates after `sinceMS`; nothing while recording is off (no tracker is attached).
+func (a *app) Speeds(sinceMS int64) []api.SpeedSample {
+	if !a.host.recording() {
+		return nil
+	}
+	return a.traffic.speedsSince(sinceMS)
+}
+
 func (a *app) Logs() []string { return a.host.logLines() }
 
 // run keeps the service up until ctx ends or a restart is asked for. It has

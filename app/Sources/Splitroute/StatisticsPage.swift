@@ -161,7 +161,7 @@ struct StatisticsPage: View {
                 }
                 .animation(.easeInOut(duration: 0.45), value: points) // bars and lines move to the new figures
                 .animation(.easeInOut(duration: 0.45), value: domain)
-                .chartXSelection(value: $trafficHover)
+                .chartXSelection(value: snapped($trafficHover) { h in points.first { h >= $0.date && h < $0.date.addingTimeInterval(slot) }?.date })
                 .chartOverlay { proxy in hoverOverlay(proxy, hovered: hovered, at: { $0.date.addingTimeInterval(slot / 2) }) { tooltip($0, slot: slot, g) } }
                 .chartForegroundStyleScale(["Server": Accent.color, "Direct": Self.directColor])
                 .chartXScale(domain: domain)
@@ -174,6 +174,15 @@ struct StatisticsPage: View {
             }
             .padding(Space.l)
         }
+    }
+
+    /// A chart's selection, snapped to the point under the pointer and written only when that point changes: the raw time changes on
+    /// every mouse move, and each write renders the whole page and lays out both charts again.
+    private func snapped(_ state: Binding<Date?>, to point: @escaping (Date) -> Date?) -> Binding<Date?> {
+        Binding(get: { state.wrappedValue }, set: { new in
+            let s = new.flatMap(point)
+            if s != state.wrappedValue { state.wrappedValue = s }
+        })
     }
 
     /// The guide line and the tooltip, drawn inside the chart's own frame (an annotation above the plot is cut off by the panel). The
@@ -230,7 +239,7 @@ struct StatisticsPage: View {
                 }
                 .animation(.easeInOut(duration: 0.45), value: points)
                 .animation(.easeInOut(duration: 0.45), value: domain)
-                .chartXSelection(value: $speedHover)
+                .chartXSelection(value: snapped($speedHover) { h in points.min { abs(speedX($0, slot, g).timeIntervalSince(h)) < abs(speedX($1, slot, g).timeIntervalSince(h)) }.map { speedX($0, slot, g) } })
                 .chartOverlay { proxy in hoverOverlay(proxy, hovered: hovered, at: { speedX($0, slot, g) }) { speedTooltip($0, slot: slot, g) } }
                 .chartForegroundStyleScale(["Download": Palette.success.color, "Upload": Palette.warning.color])
                 .chartXScale(domain: domain)

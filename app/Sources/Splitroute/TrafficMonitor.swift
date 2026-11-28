@@ -32,6 +32,16 @@ final class TrafficMonitor: ObservableObject {
         return s.indices.map { Sample(time: s[$0].time, down: down[$0], up: up[$0]) }
     }
 
+    /// The average of the `step` samples up to the newest one on a `step`-second boundary, so a figure that shows it changes only every
+    /// `step` seconds (Home's legend: each change rolls its digits, which is costly). ponytail: a sample's time is read to the second, so
+    /// timing jitter can skip a boundary now and then and the figure holds for twice as long once.
+    nonisolated static func stepped(_ s: [Sample], step: Int = 3) -> Sample? {
+        guard let end = s.lastIndex(where: { Int($0.time.timeIntervalSince1970) % step == 0 }) else { return s.last }
+        let w = s[max(end - step + 1, 0)...end]
+        let n = Double(w.count)
+        return Sample(time: s[end].time, down: w.map(\.down).reduce(0, +) / n, up: w.map(\.up).reduce(0, +) / n)
+    }
+
     /// The top of a speed chart: `peak` plus a margin, rounded up to 1, 1.5, 2, 3, 5 or 7.5 times a power of ten, and never below
     /// 10 KB/s. Finer steps than "5 or 10" keep a modest peak from squeezing everything into the bottom of the chart.
     nonisolated static func niceTop(_ peak: Double) -> Double {
@@ -46,36 +56,20 @@ final class TrafficMonitor: ObservableObject {
     static let window = 60 // seconds the chart shows
     /// Extra seconds kept beyond the window: the chart runs a moment behind the clock, so its left edge is older than the newest minute.
     static let overscan = 4
-    /// Samples older than this when the window opens are not joined to the new line: more than two polls.
-    static let staleAfter: TimeInterval = 12
 
     @Published private(set) var samples: [Sample] = []
     @Published private(set) var running = false
 
     private var timer: Timer?
     private var last: (time: Date, rx: UInt32, tx: UInt32)?
+    private var inFlight = false
 
     func start() {
         guard timer == nil else { return }
-        // Samples from a moment ago stay (the chart continues, and the background reads keep the counters' baseline); after a longer
-        // gap they would join to the new line.
-        if let l = samples.last, Date().timeIntervalSince(l.time) > Self.staleAfter { samples = []; last = nil }
         tick()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
-    }
-
-    /// A reading from the poll while the window is closed (every few seconds: a sample is the average over the gap). Nothing is read
-    /// while there is no tun, and what was kept is forgotten, so a new connection's chart starts fresh.
-    func sampleInBackground() {
-        guard timer == nil else { return } // the window is open: the one-second timer reads
-        guard Self.counters(address: Self.tunAddress) != nil else {
-            if !samples.isEmpty { samples = []; last = nil }
-            running = false
-            return
-        }
-        tick()
     }
 
     func stop() {
@@ -85,7 +79,32 @@ final class TrafficMonitor: ObservableObject {
 
     var current: Sample? { samples.last }
 
+    /// One read. The numbers come from the service, which samples the engine's own byte count every second and keeps two minutes of
+    /// them: they are what the engine carried (what Statistics adds up), and a window just opened already has the last minute. The
+    /// tun's byte counters count a proxied byte twice (the engine's stack passes it through the tun again), so they are only the
+    /// answer while the service isn't counting (Record statistics is off), and then they read about double.
     private func tick() {
+        guard !inFlight else { return }
+        inFlight = true
+        let since = samples.last.map { Int($0.time.timeIntervalSince1970 * 1000) }
+            ?? Int(Date().addingTimeInterval(-Double(Self.window + Self.overscan)).timeIntervalSince1970 * 1000)
+        Task { @MainActor in
+            defer { inFlight = false }
+            if let wire = try? await Daemon.speeds(since: since) {
+                running = true
+                last = nil
+                for w in wire {
+                    let s = Sample(time: Date(timeIntervalSince1970: TimeInterval(w.t) / 1000), down: Double(w.down), up: Double(w.up))
+                    samples = Self.appended(samples, s, window: TimeInterval(Self.window + Self.overscan))
+                }
+            } else {
+                tunTick()
+            }
+        }
+    }
+
+    /// The fallback: the tun's counters, once a second (see `tick`).
+    private func tunTick() {
         let now = Date()
         var down = 0.0, up = 0.0
         if let c = Self.counters(address: Self.tunAddress) {

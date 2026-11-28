@@ -216,12 +216,13 @@ private struct Request: Encodable {
     var lines: [String]?
     var ids: [String]?
     var sinceBucket: Int?
+    var sinceSpeed: Int?
     /// Options of "test": "connect", "tcp" or "icmp"; an https address for connect; the time one test may take.
     var method: String?
     var url: String?
     var timeoutMS: Int?
 
-    enum CodingKeys: String, CodingKey { case cmd, apply, id, username, password, text, data, rules, format, wantLines = "want_lines", lines, ids, sinceBucket = "since_bucket", method, url, timeoutMS = "timeout_ms" }
+    enum CodingKeys: String, CodingKey { case cmd, apply, id, username, password, text, data, rules, format, wantLines = "want_lines", lines, ids, sinceBucket = "since_bucket", sinceSpeed = "since_speed", method, url, timeoutMS = "timeout_ms" }
 }
 
 private struct Response: Decodable {
@@ -260,13 +261,23 @@ struct WireBucket: Decodable, Equatable {
     }
 }
 
+/// The rate over one second: bytes a second at a time in milliseconds since 1970.
+struct WireSpeed: Decodable, Equatable {
+    var t: Int
+    var down: Int
+    var up: Int
+}
+
 struct WireTraffic: Decodable, Equatable {
     var buckets: [WireBucket]
+    var speeds: [WireSpeed]
 
     init(from d: Decoder) throws {
-        buckets = try d.container(keyedBy: CodingKeys.self).decodeIfPresent([WireBucket].self, forKey: .buckets) ?? []
+        let c = try d.container(keyedBy: CodingKeys.self)
+        buckets = try c.decodeIfPresent([WireBucket].self, forKey: .buckets) ?? []
+        speeds = try c.decodeIfPresent([WireSpeed].self, forKey: .speeds) ?? []
     }
-    enum CodingKeys: String, CodingKey { case buckets }
+    enum CodingKeys: String, CodingKey { case buckets, speeds }
 }
 
 enum DaemonError: LocalizedError, Equatable {
@@ -289,7 +300,7 @@ enum DaemonError: LocalizedError, Equatable {
 /// Client for the service's control socket: one JSON request, one JSON response per connection.
 enum Daemon {
     /// The service revision this app needs (Go: api.APIRevision).
-    static let requiredAPIRev = 18
+    static let requiredAPIRev = 19
 
     #if DEBUG
     /// Debug builds: SPLITROUTE_SOCKET points the app at a fake service.
@@ -370,6 +381,11 @@ enum Daemon {
     /// The service's traffic log from a bucket on, or nil while recording is off (the snapshot's `stats`).
     static func traffic(since bucket: Int) async throws -> [WireBucket]? {
         try await send(Request(cmd: "stats", sinceBucket: bucket)).traffic?.buckets
+    }
+
+    /// The engine's per-second speeds after a time (milliseconds since 1970), or nil while recording is off or the service is older.
+    static func speeds(since ms: Int) async throws -> [WireSpeed]? {
+        try await send(Request(cmd: "stats", sinceBucket: Int(Date().timeIntervalSince1970 / 300), sinceSpeed: ms)).traffic?.speeds
     }
 
     /// Whether the engine can run a rule built from fields; throws the service's message about the first value that is wrong.

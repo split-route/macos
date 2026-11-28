@@ -140,7 +140,6 @@ final class AppModel: ObservableObject {
         followExitIP()
         await runSmartSelect()
         await recordTraffic()
-        if connError == nil, !settingsVisible { traffic.sampleInBackground() }
         await autoInstallIfNeeded()
     }
 

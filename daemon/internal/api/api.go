@@ -69,6 +69,8 @@ type Backend interface {
 	// Traffic is the log of what the engine carried, in 5-minute buckets from `sinceBucket` on; false while recording is off (the
 	// snapshot's stats flag). The log is in memory only and starts empty with the service.
 	Traffic(sinceBucket int64) (Traffic, bool)
+	// Speeds are the per-second rates the service saw after `sinceMS`, oldest first (the last two minutes at most).
+	Speeds(sinceMS int64) []SpeedSample
 }
 
 type Request struct {
@@ -90,6 +92,8 @@ type Request struct {
 	IDs       []string       `json:"ids,omitempty"`
 	// SinceBucket is the first bucket stats should return.
 	SinceBucket int64 `json:"since_bucket,omitempty"`
+	// SinceSpeed (milliseconds since 1970) asks stats to include the per-second speeds after it; 0 leaves them out.
+	SinceSpeed int64 `json:"since_speed,omitempty"`
 	// Method, URL and TimeoutMS are the options of "test" (see TestOptions).
 	Method    string `json:"method,omitempty"`
 	URL       string `json:"url,omitempty"`
@@ -218,6 +222,9 @@ func Respond(b Backend, req Request) Response {
 		r.Countries = b.ServerCountries(req.IDs)
 	case "stats":
 		if t, ok := b.Traffic(req.SinceBucket); ok {
+			if req.SinceSpeed > 0 {
+				t.Speeds = b.Speeds(req.SinceSpeed)
+			}
 			r.Traffic = &t
 		}
 	case "logs":

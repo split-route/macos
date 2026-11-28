@@ -253,6 +253,7 @@ private struct SpeedChart: View {
             var line = Path(); line.move(to: CGPoint(x: 0, y: y(v))); line.addLine(to: CGPoint(x: size.width, y: y(v)))
             ctx.stroke(line, with: .color(Glass.divider), style: StrokeStyle(lineWidth: 1, dash: v == 0 ? [] : [4, 4]))
         }
+        let plotted = plotted // once a frame: it smooths every sample
         guard live, !plotted.isEmpty else { easer.cur = [:]; easer.last = nil; return }
         let k = easer.last.map { 1 - exp(-now.timeIntervalSince($0) / 0.25) } ?? 1
         easer.last = now
@@ -294,7 +295,7 @@ private struct SpeedChart: View {
     }
 
     /// How far behind the clock the right edge runs: more than a sample's spacing plus jitter, so the newest sample is already there.
-    private static let lag: TimeInterval = 1.5
+    private static let lag: TimeInterval = 2.5
 
     private var start: Date { (samples.last?.time ?? Date()).addingTimeInterval(-Double(TrafficMonitor.window)) }
 
@@ -304,8 +305,10 @@ private struct SpeedChart: View {
         guard live, let pointer else { return nil }
         return samples.min { abs($0.time.timeIntervalSince(pointer)) < abs($1.time.timeIntervalSince(pointer)) }
     }
-    /// What the legend shows: the sample under the pointer, else the latest.
-    private var shown: TrafficMonitor.Sample? { hovered ?? samples.last }
+    /// What the legend shows: the sample under the pointer, else the average of the last 3 seconds, which changes only
+    /// every 3 seconds. Each change rolls the digits (`numericText`), which blurs every glyph on the CPU for each frame of
+    /// the roll: once a second that was about a third of the page's CPU.
+    private var shown: TrafficMonitor.Sample? { hovered ?? TrafficMonitor.stepped(samples) }
 
     var body: some View {
         Panel {
@@ -313,7 +316,9 @@ private struct SpeedChart: View {
                 // Drawn by hand, not with Charts: Charts animates (and so stops and starts) whenever its data changes, and the slide must
                 // never pause. Every frame the window's edges follow the clock, so the whole chart moves left steadily, and each point's
                 // height eases toward its new value on its own clock. The right edge runs `lag` behind, so the newest sample is already there.
-                TimelineView(.animation(paused: !live)) { timeline in
+                // 30 frames a second, not the display's 120: the slide is about a third of a point a frame, so more frames look the same
+                // and only cost CPU (each frame is a SwiftUI update of the window on the main thread).
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !live)) { timeline in
                     ZStack {
                         Canvas { ctx, size in drawChart(&ctx, size, now: timeline.date) }
                         GeometryReader { geo in
@@ -336,7 +341,7 @@ private struct SpeedChart: View {
                 }
                 .overlay(alignment: .topTrailing) {
                     Text(speedText(top)).font(TypeScale.secondary).monospacedDigit()
-                        .foregroundStyle(Palette.inkSecondary.color).padding(.trailing, 2)
+                        .foregroundStyle(Palette.inkSecondary.color).padding(.trailing, Space.l)
                         .contentTransition(.numericText()).animation(.easeOut(duration: 0.4), value: top)
                 }
                 .frame(height: height)
@@ -349,8 +354,9 @@ private struct SpeedChart: View {
                     Spacer()
                     Text(hovered.map { Self.clock.string(from: $0.time) } ?? "Last minute").font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
                 }
+                .padding(.horizontal, Space.l)
             }
-            .padding(Space.l)
+            .padding(.vertical, Space.l) // the chart runs edge to edge; the texts keep the card's margin
         }
         .opacity(live ? 1 : 0.45) // the whole panel, like the cards
         .animation(.easeOut(duration: 0.25), value: live)

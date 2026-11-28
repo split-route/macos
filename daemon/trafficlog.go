@@ -19,9 +19,14 @@ const (
 	trafficKeep          = 92 * 24 * time.Hour
 )
 
+// speedKeep is how many one-second samples are kept (two minutes).
+const speedKeep = 120
+
 type trafficLog struct {
 	mu      sync.Mutex
 	buckets map[int64]*api.TrafficBucket
+	speeds  []api.SpeedSample // the last two minutes, a sample a second
+	lastAt  time.Time
 	last    core.Stats // the counters at the last sample: the delta is what came since (same engine start), or all of it (a new one)
 }
 
@@ -50,7 +55,29 @@ func (l *trafficLog) add(now time.Time, st core.Stats) {
 	b.ProxyUp += d(st.ProxyUp, prev.ProxyUp)
 	b.PeakDown = max(b.PeakDown, st.PeakDown)
 	b.PeakUp = max(b.PeakUp, st.PeakUp)
-	l.last = st
+	// The rate over the time since the last sample (a restart counts from nothing: its first sample has no earlier one to measure from).
+	if dt := now.Sub(l.lastAt).Seconds(); l.last.Since.Equal(st.Since) && !l.lastAt.IsZero() && dt > 0 && dt < 5 {
+		down := d(st.DirectDown, prev.DirectDown) + d(st.ProxyDown, prev.ProxyDown)
+		up := d(st.DirectUp, prev.DirectUp) + d(st.ProxyUp, prev.ProxyUp)
+		l.speeds = append(l.speeds, api.SpeedSample{T: now.UnixMilli(), Down: int64(float64(down) / dt), Up: int64(float64(up) / dt)})
+		if len(l.speeds) > speedKeep {
+			l.speeds = l.speeds[len(l.speeds)-speedKeep:]
+		}
+	}
+	l.last, l.lastAt = st, now
+}
+
+// speedsSince is the per-second rates after `ms`, oldest first.
+func (l *trafficLog) speedsSince(ms int64) []api.SpeedSample {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := []api.SpeedSample{}
+	for _, s := range l.speeds {
+		if s.T > ms {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // since is the buckets from `bucket` on, oldest first.
