@@ -516,9 +516,6 @@ struct TunnelsPage: View {
             var p: [String] = []
             if let ip = t.localIP, !ip.isEmpty { p.append(ip) }
             if let since = parseGoTime(t.since) { p.append("since \(relative(since))") }
-            if let i = t.bytesIn, let o = t.bytesOut, i + o > 0 {
-                p.append("\(ByteCountFormatter.string(fromByteCount: Int64(i), countStyle: .binary)) down, \(ByteCountFormatter.string(fromByteCount: Int64(o), countStyle: .binary)) up")
-            }
             return p.isEmpty ? base : p.joined(separator: ", ")
         default: return base
         }

@@ -1,6 +1,7 @@
 import Foundation
 
-// What the app shows and stores: lists, tunnels and their state. The database owns them; the daemon only runs them.
+// What the app shows and stores: lists, tunnels and their state. The database owns them (`Store`), the app builds these
+// from it, and the service only runs what the snapshot says. Wire types are in ServiceClient.swift.
 
 enum Action: String, Codable, CaseIterable, Identifiable {
     /// "none": the list is kept but not applied, so it can be switched on later without downloading or typing it again.
@@ -14,19 +15,9 @@ enum Action: String, Codable, CaseIterable, Identifiable {
         case .tunnel: return "Server"
         }
     }
-
-    /// "vpn" was this action's name before it became "tunnel"; a service that
-    /// hasn't restarted since the update still sends it.
-    init(from decoder: Decoder) throws {
-        let s = try decoder.singleValueContainer().decode(String.self)
-        guard let a = Action(rawValue: s == "vpn" ? "tunnel" : s) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown action \(s)"))
-        }
-        self = a
-    }
 }
 
-struct RouteList: Codable, Hashable, Identifiable {
+struct RouteList: Hashable, Identifiable {
     var name: String
     var action: Action
     /// Action tunnel only: the tunnel's name; nil means the default tunnel.
@@ -39,56 +30,23 @@ struct RouteList: Codable, Hashable, Identifiable {
     var ruleSet = false
     /// A short note the user gave a custom list or an import; shown under its title. Nil: none.
     var description: String?
-    /// Set for a list downloaded from a URL. Its entries live in the daemon's
-    /// database, never in the config. Must survive set_config round trips.
+    /// Set for a list downloaded from a URL. Its entries live in the database, never in the config.
     var importSource: ImportSource?
     var id: String { name }
-
-    enum CodingKeys: String, CodingKey {
-        case name, action, tunnel, custom, rules, ruleSet = "rule_set", description, importSource = "import"
-    }
 
     init(name: String, action: Action, custom: Bool = false) {
         self.name = name
         self.action = action
         self.custom = custom
     }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decode(String.self, forKey: .name)
-        action = try c.decode(Action.self, forKey: .action)
-        tunnel = try c.decodeIfPresent(String.self, forKey: .tunnel)
-        custom = try c.decodeIfPresent(Bool.self, forKey: .custom) ?? false
-        rules = try c.decodeIfPresent(RuleSpec.self, forKey: .rules) ?? RuleSpec()
-        ruleSet = try c.decodeIfPresent(Bool.self, forKey: .ruleSet) ?? false
-        description = try c.decodeIfPresent(String.self, forKey: .description)
-        importSource = try c.decodeIfPresent(ImportSource.self, forKey: .importSource)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(name, forKey: .name)
-        try c.encode(action, forKey: .action)
-        try c.encodeIfPresent(tunnel, forKey: .tunnel)
-        if custom { try c.encode(custom, forKey: .custom) }
-        if !rules.isEmpty { try c.encode(rules, forKey: .rules) }
-        if ruleSet { try c.encode(ruleSet, forKey: .ruleSet) }
-        try c.encodeIfPresent(description, forKey: .description)
-        try c.encodeIfPresent(importSource, forKey: .importSource)
-    }
 }
 
-struct ImportSource: Codable, Hashable {
+struct ImportSource: Hashable {
     var url: String
     var refreshHours: Int?
-
-    enum CodingKeys: String, CodingKey {
-        case url, refreshHours = "refresh_hours"
-    }
 }
 
-struct ImportStatus: Decodable, Equatable {
+struct ImportStatus: Equatable {
     var name: String
     var url: String
     var entries: Int
@@ -96,13 +54,9 @@ struct ImportStatus: Decodable, Equatable {
     var fetchedAt: String?
     var checkedAt: String?
     var error: String?
-
-    enum CodingKeys: String, CodingKey {
-        case name, url, entries, skipped, fetchedAt = "fetched_at", checkedAt = "checked_at", error
-    }
 }
 
-struct Config: Codable, Equatable {
+struct Config: Equatable {
     var baseURL: String?
     /// The Routing switch: off, no list applies and only the default route does.
     var routingOn = true
@@ -118,31 +72,11 @@ struct Config: Codable, Equatable {
     var blockIPv6 = true
     /// The browser handshake servers that use TLS get when they chose none; "" is each server's own.
     var tlsFingerprint = ""
-    /// The routing profiles (by name, in order) and the active one: `lists`, `finalAction` and `finalTunnel` are the active
-    /// profile's. Not part of the JSON a config file has.
+    /// The routing profiles (by name, in order) and the active one: `lists` are the active profile's; the default route
+    /// (`finalAction`, `finalTunnel`) is global.
     var profiles = ["Default"]
     var activeProfile = "Default"
     static let tlsFingerprints = ["chrome", "firefox", "safari", "edge", "ios", "android", "random"]
-
-    enum CodingKeys: String, CodingKey {
-        case baseURL = "base_url", routingOn = "routing_on", lists, finalAction = "final_action", finalTunnel = "final_tunnel", blockQUIC = "block_quic"
-        case blockSTUN = "block_stun", tlsFingerprint = "tls_fingerprint", blockIPv6 = "block_ipv6"
-    }
-
-    init() {}
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL)
-        routingOn = try c.decodeIfPresent(Bool.self, forKey: .routingOn) ?? true
-        lists = try c.decodeIfPresent([RouteList].self, forKey: .lists) ?? []
-        finalAction = try c.decodeIfPresent(Action.self, forKey: .finalAction) ?? .tunnel
-        finalTunnel = try c.decodeIfPresent(String.self, forKey: .finalTunnel)
-        blockQUIC = try c.decodeIfPresent(Bool.self, forKey: .blockQUIC) ?? false
-        blockSTUN = try c.decodeIfPresent(Bool.self, forKey: .blockSTUN) ?? false
-        blockIPv6 = try c.decodeIfPresent(Bool.self, forKey: .blockIPv6) ?? true
-        tlsFingerprint = try c.decodeIfPresent(String.self, forKey: .tlsFingerprint) ?? ""
-    }
 }
 
 struct ListCount: Decodable, Equatable {
@@ -151,7 +85,8 @@ struct ListCount: Decodable, Equatable {
     var entries: Int
 }
 
-struct Status: Decodable, Equatable {
+/// What the UI shows about the service: its own status plus what only the app knows (downloads, release warnings).
+struct Status: Equatable {
     var version: String
     /// Whether the lists are applied; off, connected tunnels carry all traffic.
     var enabled: Bool
@@ -163,14 +98,11 @@ struct Status: Decodable, Equatable {
     var warnings: [String]?
     var error: String?
     var imports: [ImportStatus]?
-
-    enum CodingKeys: String, CodingKey {
-        case version, enabled, running, connected, lists, fetched, warnings, error, imports
-    }
 }
 
-// Tunnels: mirror internal/api/tunnels.go.
+// Tunnels.
 
+/// A tunnel's state as the service reports it (Go: api.State).
 enum TunnelState: String, Codable {
     case disconnected, connecting, needsAuth = "needs_auth", connected, reconnecting, failed
     /// A tunnel with no session of its own (VLESS, Trojan, ...): running, but nothing proves the server answers.
@@ -184,7 +116,8 @@ enum TunnelState: String, Codable {
     }
 }
 
-struct Tunnel: Decodable, Identifiable, Equatable {
+/// A tunnel as the UI shows it: the stored row joined with what the service reports about it.
+struct Tunnel: Identifiable, Equatable {
     var name: String
     /// The tunnel's row in the settings database: stable across renames, never reused. Credentials and per-run state are
     /// keyed by it.
@@ -206,29 +139,20 @@ struct Tunnel: Decodable, Identifiable, Equatable {
     /// "auth" or "key" while state is needs_auth.
     var need: String?
     var localIP: String?
-    var remoteIP: String?
     var since: String?
-    var bytesIn: UInt64?
-    var bytesOut: UInt64?
     /// Set by the person: a short note.
     var note = ""
     /// Where the server is (two-letter code), looked up by the service; empty when unknown or behind a CDN.
     var country = ""
     var id: String { name }
 
-    enum CodingKeys: String, CodingKey {
-        case name, protocolName = "protocol", group, warning, transport, remotes, needsAuth = "needs_auth", keyEncrypted = "key_encrypted",
-             state, error, need, localIP = "local_ip", remoteIP = "remote_ip",
-             since, bytesIn = "bytes_in", bytesOut = "bytes_out"
-    }
-
     var isActive: Bool { state != .disconnected && state != .failed }
     /// The core's tunnel ID (`StoreTunnel.coreID`).
     var coreID: String { "t\(rowID)" }
 }
 
-/// A group of tunnels that came from one URL (Go: api.Subscription). The URL itself stays in the service.
-struct Subscription: Decodable, Equatable, Identifiable {
+/// A group of tunnels that came from one URL. The URL is a 0600 file (`AppFiles.subscriptionURLFile`), never in the database.
+struct Subscription: Equatable, Identifiable {
     var name: String
     var tunnels: Int
     var updatedAt: String?
@@ -236,11 +160,9 @@ struct Subscription: Decodable, Equatable, Identifiable {
     /// What the provider reported with the last download; nil if it sent nothing.
     var usage: SubscriptionUsage?
     var id: String { name }
-
-    enum CodingKeys: String, CodingKey { case name, tunnels, updatedAt = "updated_at", error, usage }
 }
 
-/// The provider's Subscription-Userinfo (Go: api.Usage). Zero `total` or `expire` means none was given.
+/// The provider's Subscription-Userinfo, saved beside the subscription's address. Nil `total` or `expire`: none was given.
 struct SubscriptionUsage: Codable, Equatable {
     var upload: Int64
     var download: Int64
@@ -248,8 +170,8 @@ struct SubscriptionUsage: Codable, Equatable {
     var expire: Int64?  // unix seconds
 }
 
-/// The answer to tunnel_group_update (Go: api.UpdateResult).
-struct UpdateResult: Decodable, Equatable {
+/// What a subscription update changed.
+struct UpdateResult: Equatable {
     var added: Int
     var updated: Int
     var removed: Int
@@ -265,21 +187,23 @@ struct SkippedNode: Decodable, Equatable, Identifiable {
     var id: String { label + reason }
 }
 
-/// The answer to tunnels_add (Go: api.AddResult).
-struct AddResult: Decodable, Equatable {
+/// What adding links or a subscription did.
+struct AddResult: Equatable {
     var added: Int
     var skipped: [SkippedNode]?
     var group: String?
 }
 
-struct TunnelList: Decodable, Equatable {
+/// The tunnels and the switches around them, as the UI shows them (built from the database and the service's status).
+struct TunnelList: Equatable {
     var tunnels: [Tunnel]
     var subscriptions: [Subscription]?
     /// Whether the VPN is on, and the name of the tunnel that carries all traffic no list names.
-    var vpn: Bool?  // nil from a service older than this app
+    var vpn: Bool?
     var selected: String?
-    /// The kill switch setting, and whether the service has the rules loaded.
+    /// How proxy servers' names are found (`Store.bootstrap`).
     var bootstrap: String?
+    /// The kill switch setting, and whether the service has the rules loaded.
     var killSwitch: Bool?
     var killSwitchLAN: Bool?
     var killSwitchArmed: Bool?
@@ -293,12 +217,11 @@ struct TunnelCheck: Decodable, Equatable {
     var needsAuth: Bool
     var keyEncrypted: Bool
     var scripts: [String]?
-    var scriptSecurity: Int
     /// Why the engine can't run the profile ("" or nil when it can): what it asks for is still shown.
     var refused: String?
 
     enum CodingKeys: String, CodingKey {
-        case remotes, needsAuth = "needs_auth", keyEncrypted = "key_encrypted", scripts, scriptSecurity = "script_security", refused
+        case remotes, needsAuth = "needs_auth", keyEncrypted = "key_encrypted", scripts, refused
     }
 }
 
@@ -309,9 +232,9 @@ struct TunnelSecrets: Codable, Equatable {
     var keyPassword = ""
 }
 
-/// A release list described for people (Go: lists.Info). The name stays the
-/// list's key; the title and description are what the app shows.
-struct ListInfo: Decodable, Hashable, Identifiable {
+/// A release list described for people (`Catalog`). The name stays the list's key; the title and description are what
+/// the app shows.
+struct ListInfo: Hashable, Identifiable {
     var name: String
     var title: String
     var description: String

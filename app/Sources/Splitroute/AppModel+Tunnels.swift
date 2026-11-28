@@ -45,7 +45,7 @@ extension AppModel {
             tunnelSupplied[t.rowID] = Date()
             guard let s = sessionSecrets[t.rowID] ?? SavedCredentials.load(t.rowID), !(s.username.isEmpty && s.password.isEmpty) else { continue }
             if link.sentCredentials.contains(t.rowID) {
-                try? await Daemon.answer(t.coreID, username: s.username, password: s.password)
+                try? await ServiceClient.answer(t.coreID, username: s.username, password: s.password)
             } else {
                 link.markDirty()
             }
@@ -92,7 +92,7 @@ extension AppModel {
     func answerCredentials(_ t: Tunnel, secrets: TunnelSecrets, remember: Bool) async {
         keep(secrets, for: t, remember: remember)
         if t.state == .needsAuth, link?.sentCredentials.contains(t.rowID) == true {
-            try? await Daemon.answer(t.coreID, username: secrets.username, password: secrets.password)
+            try? await ServiceClient.answer(t.coreID, username: secrets.username, password: secrets.password)
         } else {
             await changed()
         }
@@ -266,7 +266,7 @@ extension AppModel {
         var ids = all.map(\.coreID).makeIterator()
         let measure: @Sendable (String) async -> (String, WireTest?, Error?) = { id in
             let address = (isOpenVPN[id] == true && presets.contains(url)) ? nil : url
-            do { return (id, try await Daemon.test([id], method: method.rawValue, url: address, timeout: timeout)[id], nil) } catch { return (id, nil, error) }
+            do { return (id, try await ServiceClient.test([id], method: method.rawValue, url: address, timeout: timeout)[id], nil) } catch { return (id, nil, error) }
         }
         await withTaskGroup(of: (String, WireTest?, Error?).self) { group in
             for _ in 0..<8 { if let id = ids.next() { group.addTask { await measure(id) } } }
@@ -298,7 +298,7 @@ extension AppModel {
         var newID: Int64?
         let e = await attempt {
             guard let store = self.store else { throw StoreError("The settings database isn't open.") }
-            let check = try await Daemon.checkProfile(text)
+            let check = try await ServiceClient.checkProfile(text)
             if let why = check.refused?.nilIfEmpty { throw StoreError(why) }
             let clean = Store.cleanName(name)
             if try store.tunnels().contains(where: { $0.name.caseInsensitiveCompare(clean) == .orderedSame }) {
@@ -323,7 +323,7 @@ extension AppModel {
 
     /// What a profile asks for, before it is imported.
     func checkTunnel(text: String) async -> Result<TunnelCheck, Error> {
-        do { return .success(try await Daemon.checkProfile(text)) } catch { return .failure(error) }
+        do { return .success(try await ServiceClient.checkProfile(text)) } catch { return .failure(error) }
     }
 
     /// Imports share links or a subscription. `url` is kept as a subscription (named `name`, or by its host); `text` is
@@ -346,7 +346,7 @@ extension AppModel {
                 (body, usage) = try await Fetch.subscription(u!)
             }
             let parsed: WireNodes
-            do { parsed = try await Daemon.parseLinks(body) } catch let DaemonError.failed(m) where u != nil {
+            do { parsed = try await ServiceClient.parseLinks(body) } catch let ServiceError.failed(m) where u != nil {
                 throw StoreError("\(u?.host ?? "The server") did not return a subscription: \(m)")
             }
             var res = AddResult(added: 0, skipped: parsed.skipped, group: nil)
@@ -410,7 +410,7 @@ extension AppModel {
         }
     }
 
-    func tunnelLogs(_ name: String) async -> [String] { (try? await Daemon.logs()) ?? [] }
+    func tunnelLogs(_ name: String) async -> [String] { (try? await ServiceClient.logs()) ?? [] }
 
     // MARK: Subscriptions
 
@@ -500,7 +500,7 @@ extension AppModel {
         let body: String, usage: SubscriptionUsage?
         do { (body, usage) = try await Fetch.subscription(u) } catch { throw fail(error.localizedDescription) }
         let parsed: WireNodes
-        do { parsed = try await Daemon.parseLinks(body) } catch let DaemonError.failed(m) {
+        do { parsed = try await ServiceClient.parseLinks(body) } catch let ServiceError.failed(m) {
             throw fail("\(u.host ?? "The server") did not return a subscription: \(m)")
         }
         let (rows, datas) = try nodes(parsed)

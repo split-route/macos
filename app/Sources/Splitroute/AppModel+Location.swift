@@ -12,8 +12,8 @@ extension AppModel {
     /// answers. Quiet on any failure: an older service, no network or a name that doesn't resolve leave the flag as it was.
     func locateServers(_ ids: [Int64]) async {
         guard let store, !ids.isEmpty else { return }
-        for chunk in stride(from: 0, to: ids.count, by: Daemon.maxLocate).map({ Array(ids[$0..<min($0 + Daemon.maxLocate, ids.count)]) }) {
-            guard let answer = try? await Daemon.serverCountries(chunk.map { "t\($0)" }) else { return }
+        for chunk in stride(from: 0, to: ids.count, by: ServiceClient.maxLocate).map({ Array(ids[$0..<min($0 + ServiceClient.maxLocate, ids.count)]) }) {
+            guard let answer = try? await ServiceClient.serverCountries(chunk.map { "t\($0)" }) else { return }
             var found: [Int64: String] = [:]
             for (key, code) in answer where key.hasPrefix("t") { if let id = Int64(key.dropFirst()) { found[id] = code } }
             try? store.setCountries(found)

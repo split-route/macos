@@ -97,7 +97,7 @@ struct FileImportTab: View {
     @State private var done: String? // what was added
 
     private static let maxText = 5 << 20 // a plain list
-    private static let maxRuleSet = Daemon.maxRuleSet
+    private static let maxRuleSet = ServiceClient.maxRuleSet
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
 
@@ -163,7 +163,7 @@ struct FileImportTab: View {
             error = "This file can't be read."
             return
         }
-        if Daemon.looksLikeRuleSet(data) {
+        if ServiceClient.looksLikeRuleSet(data) {
             binary = data
         } else if data.count <= Self.maxText, let s = String(data: data, encoding: .utf8) {
             text = s

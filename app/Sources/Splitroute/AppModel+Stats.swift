@@ -16,7 +16,7 @@ extension AppModel {
         // From the newest stored bucket (it may have been filling), and never from before a reset.
         let cutoff = UserDefaults.standard.integer(forKey: Self.fromKey)
         let from = max((try? store.lastTrafficBucket()) ?? 0, cutoff)
-        guard let buckets = try? await Daemon.traffic(since: from), !buckets.isEmpty else { return }
+        guard let buckets = try? await ServiceClient.traffic(since: from), !buckets.isEmpty else { return }
         for b in buckets {
             try? store.mergeTraffic(TrafficBucket(bucket: b.bucket, directDown: b.directDown, directUp: b.directUp, proxyDown: b.proxyDown,
                                                   proxyUp: b.proxyUp, peakDown: b.peakDown, peakUp: b.peakUp))

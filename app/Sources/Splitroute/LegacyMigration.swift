@@ -82,7 +82,7 @@ extension AppModel {
     func migrateLegacySecrets() async {
         guard let store, (try? store.migratedFrom()) == LegacyMigration.pending else { return }
         do {
-            let legacy = try await Daemon.legacyExport()
+            let legacy = try await ServiceClient.legacyExport()
             try LegacyMigration.importSecrets(legacy, store: store, files: files)
             link?.markDirty()
             reloadLocal()

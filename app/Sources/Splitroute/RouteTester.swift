@@ -69,7 +69,7 @@ struct RouteTestSheet: View {
         working = true
         error = nil
         Task {
-            do { result = try await Daemon.routeTest(q) } catch { result = nil; self.error = error.localizedDescription }
+            do { result = try await ServiceClient.routeTest(q) } catch { result = nil; self.error = error.localizedDescription }
             working = false
         }
     }

@@ -20,7 +20,7 @@ extension AppModel {
             for wait in [1.5, 3.0, 8.0, 20.0] as [Double] {
                 try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                 guard let self, !Task.isCancelled, self.exitKey == key else { return }
-                if let e = try? await Daemon.exitIP() {
+                if let e = try? await ServiceClient.exitIP() {
                     guard !Task.isCancelled, self.exitKey == key else { return }
                     self.exitInfo = ExitInfo(ip: e.ip, country: Self.countryName(e.country), code: e.country)
                     self.exitLookupFailed = false

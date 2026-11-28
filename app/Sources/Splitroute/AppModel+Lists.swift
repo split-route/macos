@@ -126,7 +126,7 @@ extension AppModel {
 
     /// A service older than this app ignores a rule-set's bytes and would answer "no entries": say what to do instead.
     func requireRuleSetSupport() throws {
-        if (service?.apiRev ?? 0) < Daemon.requiredAPIRev {
+        if (service?.apiRev ?? 0) < ServiceClient.requiredAPIRev {
             throw StoreError("The service is older than this app and can't read rule-sets (.srs) yet. Restart it in Settings (Restart service), then try again.")
         }
     }
@@ -142,12 +142,12 @@ extension AppModel {
         let e = await attempt {
             if let ruleSet {
                 try self.requireRuleSetSupport()
-                let r = try await Daemon.checkRuleSet(ruleSet)
+                let r = try await ServiceClient.checkRuleSet(ruleSet)
                 try self.update { try $0.creating(name, action, description: description) }
                 try self.store?.setRuleSet(name: name, data: r.data)
                 summary = "Added \(plural(r.rules, "rule")) to \(name), as they are in the file."
             } else {
-                let r = try await Daemon.parseEntries(text, format: "custom", wantLines: true)
+                let r = try await ServiceClient.parseEntries(text, format: "custom", wantLines: true)
                 let spec = RuleSpec(canonicalLines: r.lines ?? [])
                 guard !spec.isEmpty else { throw StoreError("The file has no domains, addresses or ports that sing-box can route.") }
                 try self.update { try $0.creating(name, action, description: description).settingRules(name, spec) }
@@ -175,7 +175,7 @@ extension AppModel {
         let old = original.flatMap { o in config?.lists.first { $0.name == o } }
         let keepsRuleSet = old?.ruleSet == true // an imported rule-set is not edited as fields
         if !keepsRuleSet, !rules.isEmpty {
-            do { try await Daemon.checkRules(rules) } catch { return (original, error.localizedDescription) }
+            do { try await ServiceClient.checkRules(rules) } catch { return (original, error.localizedDescription) }
         }
         if current == nil {
             if let e = await attempt({ try self.update { try $0.creating(name, action, description: description) } }) { return (nil, e) }
@@ -273,13 +273,13 @@ extension AppModel {
                 return false
             }
             let ok: Bool
-            if Daemon.looksLikeRuleSet(f.body) {
+            if ServiceClient.looksLikeRuleSet(f.body) {
                 // A sing-box rule-set is kept as it is: whatever sing-box can run in one, runs.
                 try requireRuleSetSupport()
-                let r = try await Daemon.checkRuleSet(f.body)
+                let r = try await ServiceClient.checkRuleSet(f.body)
                 ok = try store.saveRuleSetDownload(name: st.name, url: st.url, data: r.data, etag: f.etag, lastModified: f.lastModified, sha256: hash)
             } else {
-                let r = try await Daemon.parseEntries(String(decoding: f.body, as: UTF8.self), format: "import", wantLines: true)
+                let r = try await ServiceClient.parseEntries(String(decoding: f.body, as: UTF8.self), format: "import", wantLines: true)
                 ok = try store.saveDownload(name: st.name, url: st.url, lines: r.lines ?? [], etag: f.etag, lastModified: f.lastModified,
                                             sha256: hash, skipped: r.skipped ?? 0)
             }

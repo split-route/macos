@@ -11,7 +11,7 @@ final class AppModel: ObservableObject {
     enum Health { case active, idle, problem, notRunning }
 
     @Published private(set) var status: Status?
-    @Published private(set) var connError: DaemonError?
+    @Published private(set) var connError: ServiceError?
     @Published private(set) var config: Config?
     @Published var available: [String] = []
     @Published var catalog: [ListInfo] = []
@@ -200,7 +200,7 @@ final class AppModel: ObservableObject {
 
     /// The running service is a different build than this app (after an upgrade the old daemon keeps running until it is restarted).
     var serviceOutdated: Bool {
-        if let s = service, (s.apiRev ?? 0) < Daemon.requiredAPIRev { return true } // even a dev build: it would ignore what we send
+        if let s = service, (s.apiRev ?? 0) < ServiceClient.requiredAPIRev { return true } // even a dev build: it would ignore what we send
         guard let v = status?.version, Self.appVersion != "dev" else { return false }
         return v != Self.appVersion
     }
@@ -209,7 +209,7 @@ final class AppModel: ObservableObject {
 
     func refreshStatus() async {
         do {
-            let s = try await Daemon.status()
+            let s = try await ServiceClient.status()
             service = s
             link?.saw(bootID: s.bootID)
             if let lost = connError {
@@ -217,7 +217,7 @@ final class AppModel: ObservableObject {
                 // An action that failed only because the service was down is moot now.
                 if actionError == lost.localizedDescription { actionError = nil }
             }
-        } catch let e as DaemonError {
+        } catch let e as ServiceError {
             if connError != e { connError = e }
             service = nil
             if e == .outdated { await restartOutdatedService() }
@@ -234,7 +234,7 @@ final class AppModel: ObservableObject {
         let key = "outdatedRestartTried"
         guard UserDefaults.standard.string(forKey: key) != Self.appVersion else { return }
         UserDefaults.standard.set(Self.appVersion, forKey: key)
-        try? await Daemon.restart()
+        try? await ServiceClient.restart()
     }
 
     /// Re-reads the database: the lists and the tunnels, joined with what the service reports.
@@ -318,7 +318,7 @@ final class AppModel: ObservableObject {
             tn.rowID = t.id
             tn.note = t.note
             tn.country = t.country
-            if let ws { (tn.error, tn.need, tn.localIP, tn.remoteIP, tn.since) = (ws.error?.nilIfEmpty, ws.need?.nilIfEmpty, ws.localIP?.nilIfEmpty, ws.remoteIP?.nilIfEmpty, ws.since) }
+            if let ws { (tn.error, tn.need, tn.localIP, tn.since) = (ws.error?.nilIfEmpty, ws.need?.nilIfEmpty, ws.localIP?.nilIfEmpty, ws.since) }
             if let why = link.problems[t.coreID] { tn.state = .failed; tn.error = why }
             if t.id == vpn.selected { selected = t.name }
             out.append(tn)
@@ -334,7 +334,7 @@ final class AppModel: ObservableObject {
         do {
             try await link.pushIfNeeded()
             errors["service"] = nil
-        } catch let e as DaemonError where e == .notRunning || e == .denied {
+        } catch let e as ServiceError where e == .notRunning || e == .denied {
             // refreshStatus reports it
         } catch {
             errors["service"] = error.localizedDescription
@@ -394,7 +394,7 @@ final class AppModel: ObservableObject {
     private static let promptedKey = "autoInstallPromptedVersion"
     /// What the one automatic try is counted by: the app version, and the API revision it needs, so a dev build (whose
     /// version is always "dev") still restarts an old service once when the API changes.
-    private static var upgradeMarker: String { "\(appVersion)/api\(Daemon.requiredAPIRev)" }
+    private static var upgradeMarker: String { "\(appVersion)/api\(ServiceClient.requiredAPIRev)" }
     private static let uninstalledKey = "serviceUninstalledByUser"
 
     private var legacyInstalled: Bool { FileManager.default.fileExists(atPath: Self.legacyPlist) }
@@ -449,7 +449,7 @@ final class AppModel: ObservableObject {
     /// still installed the old way is moved to Login Items instead.
     func restartService() async {
         guard Self.daemon.status == .enabled, !legacyInstalled else { return await installService() }
-        await perform { try await Daemon.restart() }
+        await perform { try await ServiceClient.restart() }
         try? await Task.sleep(nanoseconds: 2_000_000_000)
         await refreshStatus()
     }

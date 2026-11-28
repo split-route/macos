@@ -114,7 +114,7 @@ extension AppModel {
     nonisolated static func measure(_ id: String) async -> TunnelTest {
         let timeout = min(max(Prefs.int(Prefs.testTimeout, 5), Prefs.timeoutRange.lowerBound), Prefs.timeoutRange.upperBound)
         let url = Prefs.validTestURL(UserDefaults.standard.string(forKey: Prefs.testURL) ?? "") ?? Prefs.defaultTestURL
-        guard let r = try? await Daemon.test([id], method: "connect", url: url, timeout: timeout)[id] else { return .failed("Failed", detail: nil) }
+        guard let r = try? await ServiceClient.test([id], method: "connect", url: url, timeout: timeout)[id] else { return .failed("Failed", detail: nil) }
         if let e = r.error { return .failed(e, detail: r.detail?.nilIfEmpty) }
         return .ms(r.ms ?? 0)
     }

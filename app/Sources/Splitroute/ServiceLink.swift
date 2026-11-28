@@ -172,7 +172,7 @@ final class ServiceLink {
             let s = try await snapshotAsync()
             dirty = false
             do {
-                try await Daemon.apply(s)
+                try await ServiceClient.apply(s)
             } catch {
                 dirty = true // sent again at the next poll
                 throw error

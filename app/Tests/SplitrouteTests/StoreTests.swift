@@ -175,8 +175,6 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(try s.listsUsing(tunnel: t.id), ["Work › Streaming", "Default Route"])
     }
 
-    /// Migration 25: the default route is global again. The active profile's becomes the global one, and the profiles' own are cleared so
-    /// they can't block deleting a server.
     /// Migration 25 tidies names and integrity: every value survives, `disabled` turns into its inverse, a dangling active
     /// profile is repaired, and the dropped columns are gone.
     func testTidyMigrationKeepsEveryValue() throws {
@@ -234,6 +232,8 @@ final class StoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".v\(before)"), "a rebuild leaves a copy to go back to")
     }
 
+    /// Migration 24: the default route is global again. The active profile's becomes the global one, and the profiles' own are cleared so
+    /// they can't block deleting a server.
     func testTheDefaultRouteMovesBackToSettingsFromTheActiveProfile() throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let path = dir.appendingPathComponent("db.sqlite").path

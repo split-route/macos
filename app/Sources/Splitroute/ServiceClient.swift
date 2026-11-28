@@ -280,7 +280,7 @@ struct WireTraffic: Decodable, Equatable {
     enum CodingKeys: String, CodingKey { case buckets, speeds }
 }
 
-enum DaemonError: LocalizedError, Equatable {
+enum ServiceError: LocalizedError, Equatable {
     case notRunning
     case denied
     /// The service answers in an older format (the app was updated and the service still runs the old binary).
@@ -298,7 +298,7 @@ enum DaemonError: LocalizedError, Equatable {
 }
 
 /// Client for the service's control socket: one JSON request, one JSON response per connection.
-enum Daemon {
+enum ServiceClient {
     /// The service revision this app needs (Go: api.APIRevision).
     static let requiredAPIRev = 19
 
@@ -310,7 +310,7 @@ enum Daemon {
     #endif
 
     static func status() async throws -> ServiceStatus {
-        guard let s = try await send(Request(cmd: "status")).status else { throw DaemonError.outdated }
+        guard let s = try await send(Request(cmd: "status")).status else { throw ServiceError.outdated }
         return s
     }
 
@@ -354,7 +354,7 @@ enum Daemon {
     /// A rule-set (sing-box's binary .srs, or its JSON source): the service checks that the engine can run it and answers
     /// with the binary file, which is what the list keeps. A binary one comes back as it was.
     static func checkRuleSet(_ data: Data) async throws -> (data: Data, rules: Int) {
-        guard data.count <= maxRuleSet else { throw DaemonError.failed("This rule-set is larger than \(maxRuleSet >> 20) MB.") }
+        guard data.count <= maxRuleSet else { throw ServiceError.failed("This rule-set is larger than \(maxRuleSet >> 20) MB.") }
         guard let r = try await send(Request(cmd: "check_ruleset", data: data)).ruleset else { throw outdated }
         return (r.data, r.rules)
     }
@@ -412,7 +412,7 @@ enum Daemon {
         return l
     }
 
-    private static let outdated = DaemonError.failed("The service is older than this app. Restart it from Settings (Advanced → Restart service).")
+    private static let outdated = ServiceError.failed("The service is older than this app. Restart it from Settings (Advanced → Restart service).")
 
     /// Where the blocking socket calls run. Not the Swift concurrency pool: a test can block its thread for a minute and
     /// eight run at once, which would take every cooperative thread and stall the rest of the app's async work.
@@ -428,15 +428,15 @@ enum Daemon {
                     do {
                         return try JSONDecoder().decode(Response.self, from: data)
                     } catch {
-                        if req.cmd == "status" { throw DaemonError.outdated }
-                        throw DaemonError.failed("Unexpected reply from the service: \(error.localizedDescription)")
+                        if req.cmd == "status" { throw ServiceError.outdated }
+                        throw ServiceError.failed("Unexpected reply from the service: \(error.localizedDescription)")
                     }
                 })
             }
         }
         guard resp.ok else {
             let msg = resp.error ?? "unknown error"
-            throw msg.hasPrefix("unknown command") ? outdated : DaemonError.failed(msg)
+            throw msg.hasPrefix("unknown command") ? outdated : ServiceError.failed(msg)
         }
         return resp
     }
@@ -466,8 +466,8 @@ enum Daemon {
         }
         if rc != 0 {
             switch errno {
-            case ENOENT, ECONNREFUSED: throw DaemonError.notRunning
-            case EACCES, EPERM: throw DaemonError.denied
+            case ENOENT, ECONNREFUSED: throw ServiceError.notRunning
+            case EACCES, EPERM: throw ServiceError.denied
             default: throw posixError("connect")
             }
         }
@@ -499,7 +499,7 @@ enum Daemon {
         }
     }
 
-    private static func posixError(_ op: String) -> DaemonError {
+    private static func posixError(_ op: String) -> ServiceError {
         .failed("\(op): \(String(cString: strerror(errno)))")
     }
 }

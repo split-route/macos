@@ -90,7 +90,7 @@ final class TrafficMonitor: ObservableObject {
             ?? Int(Date().addingTimeInterval(-Double(Self.window + Self.overscan)).timeIntervalSince1970 * 1000)
         Task { @MainActor in
             defer { inFlight = false }
-            if let wire = try? await Daemon.speeds(since: since) {
+            if let wire = try? await ServiceClient.speeds(since: since) {
                 running = true
                 last = nil
                 for w in wire {
