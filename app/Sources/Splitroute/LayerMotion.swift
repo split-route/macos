@@ -96,6 +96,67 @@ struct LayerRing: NSViewRepresentable {
     }
 }
 
+/// A short bright stretch sliding back and forth along the latency gauge's arc while the first probe is out (no number yet).
+/// Core Animation (`strokeStart`/`strokeEnd`), so the app does nothing per frame. The arc is the one `GaugeArc` draws: the top half
+/// of a circle in the card's 220 x 124 frame, its centre 22 pt below the top plus the radius.
+struct LayerArcSweep: NSViewRepresentable {
+    let tone: Tone
+
+    func makeNSView(context: Context) -> SweepView { SweepView(tone: tone) }
+    func updateNSView(_ v: SweepView, context: Context) {}
+
+    final class SweepView: NSView {
+        private let tone: Tone
+        private let arc = CAShapeLayer()
+
+        init(tone: Tone) {
+            self.tone = tone
+            super.init(frame: .zero)
+            wantsLayer = true
+            arc.fillColor = nil
+            arc.lineWidth = 12
+            arc.lineCap = .round
+            layer?.addSublayer(arc)
+        }
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        override func layout() {
+            super.layout()
+            arc.frame = bounds
+            let radius = min(bounds.width / 2 - 20, bounds.height - 34)
+            let p = CGMutablePath()
+            // AppKit's y axis points up: from the left end over the top (clockwise) to the right end.
+            p.addArc(center: CGPoint(x: bounds.midX, y: bounds.height - (22 + radius)), radius: radius,
+                     startAngle: .pi, endAngle: 0, clockwise: true)
+            arc.path = p
+            colors()
+            animate()
+        }
+
+        override func viewDidChangeEffectiveAppearance() { colors() }
+        override func viewDidMoveToWindow() { animate() }
+
+        private func colors() { arc.strokeColor = tone.cgColor(effectiveAppearance, alpha: 0.9) }
+
+        private func animate() {
+            guard window != nil, arc.animation(forKey: "sweep") == nil else { return }
+            let start = CABasicAnimation(keyPath: "strokeStart")
+            start.fromValue = 0
+            start.toValue = 0.75
+            let end = CABasicAnimation(keyPath: "strokeEnd")
+            end.fromValue = 0.25
+            end.toValue = 1
+            let g = CAAnimationGroup()
+            g.animations = [start, end]
+            g.duration = 1.0
+            g.autoreverses = true
+            g.repeatCount = .infinity
+            g.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            arc.add(g, forKey: "sweep")
+        }
+    }
+}
+
 /// Text or a dot fading to 35 percent and back every `period` seconds (Home's LIVE tags, the connecting dot). Drawn by Core
 /// Animation layers, not SwiftUI: a SwiftUI view hosted inside (an `NSHostingView`) re-measured itself on every update of the page
 /// and kept the main thread busy.

@@ -2,17 +2,17 @@ import Foundation
 import Network
 import UserNotifications
 
-// Smart Select (the switch on the Servers page, its rules in Settings > General): keeps the default route on the best server.
+// Auto Select (the switch on the Servers page, its rules in Settings > General): keeps the default route on the best server.
 //
 // A proxy server has no session of its own, so it never reports failed when its server goes down: the only way to know is
 // to ask it. A check sends one request through each server worth comparing (the test's address and timeout) and picks one.
-// It runs when Smart Select is turned on, on a schedule, when the Mac changes network, after a manual test, and when the
+// It runs when Auto Select is turned on, on a schedule, when the Mac changes network, after a manual test, and when the
 // active server stops answering (the health check: one request through it every so often, and three misses in a row).
 // Rules it keeps:
 // - Only the default selection moves (`selectTunnel`, which the engine switches to without a restart). A list or the default
 //   route that names a server is never touched: it stays blocked while that server is down, never sent elsewhere.
 // - OpenVPN servers are never chosen or left: they have sessions, and switching to one could send credentials the user
-//   hasn't allowed. While one is active Smart Select does nothing.
+//   hasn't allowed. While one is active Auto Select does nothing.
 // - A server is replaced only by one faster by more than the tolerance, so similar servers don't take turns.
 // - A server that was just left isn't tried again for ten minutes; at most three automatic switches in half an hour.
 
@@ -35,7 +35,7 @@ extension AppModel {
         return current - best.value > tolerance ? best.key : nil
     }
 
-    /// Where Smart Select looks for a better server.
+    /// Where Auto Select looks for a better server.
     enum SmartScope: Equatable {
         case all // every proxy server (the default)
         case group // the active server's group
@@ -65,7 +65,7 @@ extension AppModel {
         return .all
     }
 
-    /// A server was removed: it leaves every custom list; if the list in use is empty now, Smart Select goes back to every server.
+    /// A server was removed: it leaves every custom list; if the list in use is empty now, Auto Select goes back to every server.
     func pruneSmartLists(existing: Set<Int64>) {
         let lists = SmartLists.load()
         let pruned = SmartLists.removing(missingFrom: existing, in: lists)
@@ -82,7 +82,7 @@ extension AppModel {
         guard Prefs.bool(Prefs.smartSelect, false), health == .active, !testing, !smartChecking, !busy,
               let sel = selectedTunnel, sel.protocolName != "openvpn", !serviceOutdated else {
             smartFailures = 0
-            if !vpnOn { smartLastPass = .distantPast } // Smart Select is on again with the next connection: it checks at once
+            if !vpnOn { smartLastPass = .distantPast } // Auto Select is on again with the next connection: it checks at once
             return
         }
         let now = Date()
@@ -122,7 +122,7 @@ extension AppModel {
     /// Measures the servers worth comparing and moves to the best one (see the rules above); says what it did either way.
     func smartPass(_ reason: SmartReason, alreadyChecking: Bool = false) async {
         guard let sel = selectedTunnel, sel.protocolName != "openvpn" else {
-            smartNote = "Smart Select works with proxy servers. The active OpenVPN server stays."
+            smartNote = "Auto Select works with proxy servers. The active OpenVPN server stays."
             return
         }
         guard !serviceOutdated, let store, let me = try? stored(sel.name), let all = try? store.tunnels() else { return }

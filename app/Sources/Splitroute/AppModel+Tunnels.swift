@@ -301,7 +301,7 @@ extension AppModel {
                 if let next = ids.next() { group.addTask { await measure(next) } }
             }
         }
-        if one == nil, group == nil, errors["test"] == nil, vpnOn { Task { await self.smartApplyAfterTest() } } // Smart Select: move to the fastest
+        if one == nil, group == nil, errors["test"] == nil, vpnOn { Task { await self.smartApplyAfterTest() } } // Auto Select: move to the fastest
     }
 
     // MARK: Adding
@@ -671,6 +671,9 @@ extension Tunnel {
         case "hysteria2": return "Hysteria2"
         case "tuic": return "TUIC"
         case "anytls": return "AnyTLS"
+        case "wireguard": return "WireGuard"
+        case "hysteria": return "Hysteria"
+        case "ssh": return "SSH"
         default: return protocolName
         }
     }

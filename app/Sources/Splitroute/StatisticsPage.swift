@@ -43,7 +43,7 @@ struct StatisticsPage: View {
     private var range: StatsRange { StatsRange(rawValue: rangeName) ?? .today }
 
     var body: some View {
-        PageScaffold("Statistics") {
+        PageScaffold("Statistics", floatingBar: false) {
             Button { confirmingReset = true } label: {
                 Image(systemName: "trash").font(.system(size: 14, weight: .medium)).foregroundStyle(Palette.ink.color)
                     .frame(width: 38, height: 38).contentShape(Circle())

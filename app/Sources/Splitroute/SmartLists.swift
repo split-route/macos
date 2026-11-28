@@ -1,6 +1,6 @@
 import Foundation
 
-/// A named set of servers Smart Select can choose from (the dropdown on the Servers page). Kept in the app's preferences:
+/// A named set of servers Auto Select can choose from (the dropdown on the Servers page). Kept in the app's preferences:
 /// nothing about it changes what the engine runs. A server is a database row ID, which is never reused.
 struct SmartList: Codable, Identifiable, Equatable {
     var id = UUID()

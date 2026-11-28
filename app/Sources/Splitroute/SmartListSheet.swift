@@ -118,7 +118,7 @@ struct SmartListSheet: View {
     }
 }
 
-/// Where Smart Select looks for a better server: every server, the active server's group, or one of the custom lists (each with
+/// Where Auto Select looks for a better server: every server, the active server's group, or one of the custom lists (each with
 /// edit and delete buttons), and New List….
 struct SmartScopeMenu: View {
     enum Choice: Hashable { case all, group, list(UUID), new }
@@ -197,8 +197,8 @@ struct SmartScopeMenu: View {
         } message: { _ in
             Text("The servers stay; only the list goes.")
         }
-        .help("Where Smart Select looks for a better server")
-        .accessibilityLabel("Smart Select servers")
+        .help("Where Auto Select looks for a better server")
+        .accessibilityLabel("Auto Select servers")
     }
 
     // Kept out of `body`: inline, the release build's type checker gave up on this expression ("unable to type-check in

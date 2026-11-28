@@ -207,19 +207,19 @@ struct TunnelsPage: View {
         .accessibilityHint("Connects if needed, then measures a request through each running server.")
     }
 
-    /// Smart Select keeps the active server the best one; its rules are in Settings > General. With the connection off it
+    /// Auto Select keeps the active server the best one; its rules are in Settings > General. With the connection off it
     /// shows off, and comes back on with the next connection if it was on.
     private var connectivityRow: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             HStack(spacing: Space.m) {
                 Image(systemName: "sparkles").font(.system(size: 14)).frame(width: 18).foregroundStyle(Palette.inkSecondary.color).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Smart Select").font(TypeScale.body).foregroundStyle(Palette.ink.color)
+                    Text("Auto Select").font(TypeScale.body).foregroundStyle(Palette.ink.color)
                     Text("Use the fastest server automatically.").font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
                 }
                 Spacer(minLength: Space.m)
                 SmartScopeMenu()
-                PendingToggle("Smart Select", isOn: smartBinding, pending: model.smartChecking && smartWanted)
+                PendingToggle("Auto Select", isOn: smartBinding, pending: model.smartChecking && smartWanted)
                     .disabled(unavailable || model.tunnels.isEmpty)
             }
             .tapToToggle(smartBinding, pending: model.smartChecking && smartWanted, enabled: !unavailable && !model.tunnels.isEmpty)

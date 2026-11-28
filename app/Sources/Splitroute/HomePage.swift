@@ -3,7 +3,7 @@ import Design
 import SwiftUI
 
 /// The first page: the connection (a big switch, its state and time, the server, the address the world sees and the default
-/// route), the speed now with this session's totals, the Routing and Smart Select switches, and a latency test of the server.
+/// route), the speed now with this session's totals, the Routing and Auto Select switches, and a latency test of the server.
 /// Nothing on it repeats on its own except Core Animation (`LayerMotion.swift`) and the figures that change once a second or less.
 struct HomePage: View {
     @EnvironmentObject private var model: AppModel
@@ -50,7 +50,6 @@ struct HomePage: View {
         }
     }
 
-    private var serverName: String { model.selectedTunnel?.name ?? "the server" }
 
     private var title: String {
         switch phase {
@@ -61,11 +60,12 @@ struct HomePage: View {
         }
     }
 
-    private var subtitle: String {
+    /// Nothing while off or connecting (the title and pill say it); the protocol once connected.
+    private var subtitle: String? {
         switch phase {
-        case .on: return "Secured"
-        case .connecting: return "Reaching \(serverName)"
-        case .off: return model.tunnels.isEmpty ? "Add a server first" : "Traffic is not protected"
+        case .on: return model.selectedTunnel?.protocolLabel ?? "Secured" // the protocol in use; "Protected" is already in the pill
+        case .connecting: return nil
+        case .off: return model.tunnels.isEmpty ? "Add a server first" : nil
         case .failed: return model.error("vpn") ?? model.status?.error ?? model.summary
         }
     }
@@ -117,6 +117,10 @@ struct HomePage: View {
         .animation(.easeOut(duration: 0.4), value: on)
     }
 
+    private var infoTransition: AnyTransition {
+        reduceMotion ? .opacity : .offset(x: -14).combined(with: .opacity)
+    }
+
     private var status: some View {
         HStack(spacing: wide ? 26 : 12) {
             PowerButton(phase: phase, motion: !reduceMotion, size: wide ? 116 : 84, action: power)
@@ -126,16 +130,32 @@ struct HomePage: View {
                 Text(title).font(.custom(Fonts.family, size: wide ? 38 : 30).weight(.bold)).tracking(-1).foregroundStyle(Palette.ink.color)
                     .lineLimit(1).minimumScaleFactor(0.7)
                     .contentTransition(.opacity).animation(.easeOut(duration: 0.2), value: title)
-                HStack(spacing: wide ? 10 : 6) {
-                    Image(systemName: "clock").font(.system(size: 14)).foregroundStyle(Palette.inkSecondary.color)
-                    SessionClock(since: phase == .on ? model.connectedSince : nil, ticking: model.settingsVisible).fixedSize()
-                    Text("·").foregroundStyle(Palette.inkSecondary.color)
-                    Text(subtitle).font(.custom(Fonts.family, size: 14)).foregroundStyle(Palette.inkSecondary.color).lineLimit(phase == .failed ? 2 : 1)
-                    if phase == .failed {
-                        Button("Retry", action: retry).buttonStyle(.plain).font(.custom(Fonts.family, size: 14).weight(.semibold))
-                            .foregroundStyle(Accent.color)
+                // Off or connecting: nothing here. Connected: the clock and the protocol slide in; failed: the error and Retry.
+                ZStack(alignment: .leading) {
+                    if phase == .on {
+                        HStack(spacing: wide ? 10 : 6) {
+                            Image(systemName: "clock").font(.system(size: 14)).foregroundStyle(Palette.inkSecondary.color)
+                            SessionClock(since: model.connectedSince, ticking: model.settingsVisible).fixedSize()
+                            if let subtitle {
+                                Text("·").foregroundStyle(Palette.inkSecondary.color)
+                                Text(subtitle).font(.custom(Fonts.family, size: 14)).foregroundStyle(Palette.inkSecondary.color).lineLimit(1)
+                            }
+                        }
+                        .transition(infoTransition)
+                    } else if let subtitle {
+                        HStack(spacing: wide ? 10 : 6) {
+                            Text(subtitle).font(.custom(Fonts.family, size: 14)).foregroundStyle(Palette.inkSecondary.color)
+                                .lineLimit(phase == .failed ? 2 : 1)
+                            if phase == .failed {
+                                Button("Retry", action: retry).buttonStyle(.plain).font(.custom(Fonts.family, size: 14).weight(.semibold))
+                                    .foregroundStyle(Accent.color)
+                            }
+                        }
+                        .transition(infoTransition)
                     }
                 }
+                .frame(minHeight: 20, alignment: .leading) // the line keeps its height while empty: nothing above it moves
+                .animation(.easeOut(duration: 0.3), value: phase)
             }
         }
     }
@@ -208,7 +228,7 @@ struct HomePage: View {
         let smart = Binding(get: { smartWanted && model.vpnOn }, set: { on in Task { await model.setSmartSelect(on) } })
         return HStack(spacing: 20) {
             SwitchTile(title: "Routing", symbol: "arrow.triangle.branch", tone: Palette.violet, isOn: routing, pending: model.pending.contains("routing"))
-            SwitchTile(title: "Smart Select", symbol: "bolt", tone: Palette.coral, isOn: smart, pending: model.smartChecking && smartWanted,
+            SwitchTile(title: "Auto Select", symbol: "bolt", tone: Palette.coral, isOn: smart, pending: model.smartChecking && smartWanted,
                        enabled: !model.tunnels.isEmpty)
                 .help(model.smartNote ?? "Keeps the fastest server active")
         }
@@ -371,12 +391,24 @@ private struct CopyButton: View {
             copied = true
             Task { try? await Task.sleep(nanoseconds: 1_500_000_000); copied = false }
         } label: {
-            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                .labelStyle(AnyLabelStyle(iconOnly))
-                .font(.custom(Fonts.family, size: 12).weight(.medium)).foregroundStyle(Palette.ink.color)
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .background(Glass.control, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                // The two symbols differ in height: a fixed box keeps the button's size, and the swap is a symbol replace.
+                Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 12, weight: .medium))
+                    .contentTransition(.symbolEffect(.replace)).frame(width: 14, height: 14)
+                    .foregroundStyle(copied ? Palette.success.color : Palette.ink.color)
+                if !iconOnly {
+                    // "Copied" is wider than "Copy": an invisible one holds the width, so the button doesn't resize.
+                    ZStack(alignment: .leading) {
+                        Text("Copied").hidden()
+                        SlideText(copied ? "Copied" : "Copy", fade: true)
+                    }
+                }
+            }
+            .font(.custom(Fonts.family, size: 12).weight(.medium)).foregroundStyle(Palette.ink.color)
+            .padding(.horizontal, 10).frame(height: 30)
+            .background(Glass.control, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+            .animation(.easeOut(duration: 0.2), value: copied)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(copied ? "Copied" : "Copy IP address")
@@ -473,14 +505,20 @@ private struct SpeedCard: View {
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                // A fade, measured: a numericText roll kept Home at 13-20% CPU (it blurs every glyph on the CPU), a counting number
-                // at about 18% (it lays the whole page out on every frame), a fade at about 3%.
-                Text(parts.value)
-                    .font(.custom(Fonts.family, size: 44).weight(.bold)).tracking(-1).monospacedDigit()
-                    .foregroundStyle(Palette.ink.color).lineLimit(1).minimumScaleFactor(0.6)
-                    .contentTransition(.opacity).animation(.easeOut(duration: 0.3), value: parts.value)
-                Text(parts.unit).font(.custom(Fonts.family, size: 15).weight(.semibold)).foregroundStyle(tone.color)
+                // A slide + fade (`SlideText`). Not `numericText`: a roll kept Home at 13-20% CPU (it blurs every glyph on the CPU;
+                // re-measured ~20%), a counting number at about 18% (whole-page layout every frame), a fade at about 3%.
+                if live {
+                    SlideText(parts.value)
+                        .font(.custom(Fonts.family, size: 44).weight(.bold)).tracking(-1).monospacedDigit()
+                        .foregroundStyle(Palette.ink.color).lineLimit(1).minimumScaleFactor(0.6)
+                    Text(parts.unit).font(.custom(Fonts.family, size: 15).weight(.semibold)).foregroundStyle(tone.color)
+                } else {
+                    // Not connected: a blank bar, not "0 bps" (that would be a measurement).
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Glass.control).frame(width: 96, height: 34)
+                }
             }
+            .frame(minHeight: 53, alignment: .leading) // the line keeps its height either way
+            .animation(.easeOut(duration: 0.25), value: live)
             LevelMeter(fraction: speed / max(peak ?? 0, floor), tone: tone)
             Hairline()
             HStack(spacing: 20) {
@@ -499,8 +537,13 @@ private struct SpeedCard: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
             Group {
-                // Plain: they change every second, and an animated figure lays the whole page out on every frame.
-                Text(value.map(format) ?? "—")
+                // A slide + fade (`SlideText`), on request; the old plain text was for the layout cost of a per-frame animation.
+                if let value = value.map(format) {
+                    SlideText(value)
+                } else {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Glass.control).frame(width: 44, height: 12)
+                        .frame(height: 18, alignment: .center)
+                }
             }
             .font(.custom(Fonts.family, size: 14).weight(.semibold)).monospacedDigit().foregroundStyle(Palette.ink.color)
         }
@@ -535,6 +578,29 @@ private struct LatencyCard: View {
     let connected: Bool
     /// Stacked page: the gauge beside the figures instead of above them.
     let compact: Bool
+    /// What the card shows of a running test. A probe can answer in a few milliseconds on a good network, and a fade per answer
+    /// flickers, so the card takes the newest value at most every `liveInterval` (the first at once, the last one still lands).
+    @State private var liveMS: Int?
+    @State private var livePercent = 0
+    @State private var lastLive = Date.distantPast
+    @State private var pendingLive: Task<Void, Never>?
+    private static let liveInterval: TimeInterval = 0.5
+
+    private func commitLive() {
+        liveMS = test.latest
+        livePercent = Int(((test.progress ?? 0) * 100).rounded())
+        lastLive = Date()
+    }
+
+    private func showLive() {
+        pendingLive?.cancel()
+        let wait = Self.liveInterval - Date().timeIntervalSince(lastLive)
+        if wait <= 0 { commitLive(); return }
+        pendingLive = Task {
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            if !Task.isCancelled { commitLive() }
+        }
+    }
 
     private var server: Tunnel? { model.selectedTunnel }
     /// The last result, while it is for the server in use.
@@ -568,6 +634,9 @@ private struct LatencyCard: View {
         .homeCard()
         .onChange(of: server?.name) { _, _ in test.cancel() }
         .onChange(of: connected) { _, on in if !on { test.cancel() } }
+        .onChange(of: test.latest) { _, _ in showLive() }
+        .onChange(of: test.progress) { _, _ in showLive() }
+        .onChange(of: test.running) { _, _ in pendingLive?.cancel(); commitLive() }
     }
 
     @ViewBuilder private var tested: some View {
@@ -593,7 +662,7 @@ private struct LatencyCard: View {
     }
 
     /// What the gauge shows: the newest probe while running, else the result.
-    private var shownMS: Int? { test.running ? test.latest : result?.ms }
+    private var shownMS: Int? { test.running ? liveMS : result?.ms }
 
     private var gauge: some View {
         let ms = shownMS
@@ -605,16 +674,22 @@ private struct LatencyCard: View {
                 .stroke(color, style: StrokeStyle(lineWidth: 12, lineCap: .round))
                 .opacity((connected && ms != nil) ? 1 : 0)
                 .animation(.easeOut(duration: 0.25), value: ms)
+            if connected && test.running && ms == nil { LayerArcSweep(tone: Accent.tone).allowsHitTesting(false) }
             VStack(spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(connected ? ms.map(String.init) ?? "—" : "—").font(.custom(Fonts.family, size: 44).weight(.bold)).tracking(-1).monospacedDigit()
-                        .foregroundStyle(Palette.ink.color)
-                    Text("ms").font(.custom(Fonts.family, size: 15).weight(.semibold)).foregroundStyle(Palette.inkSecondary.color)
+                // No number until there is one: the label alone (and the sweep on the arc) says what is going on.
+                if connected, let ms {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        SlideText(String(ms), fade: true).font(.custom(Fonts.family, size: 44).weight(.bold)).tracking(-1).monospacedDigit()
+                            .foregroundStyle(Palette.ink.color)
+                        Text("ms").font(.custom(Fonts.family, size: 15).weight(.semibold)).foregroundStyle(Palette.inkSecondary.color)
+                    }
+                    .transition(.opacity)
                 }
-                Text(label).font(.custom(Fonts.family, size: 12).weight(.semibold)).foregroundStyle(labelColor).lineLimit(1)
-                    .frame(maxWidth: 200)
+                SlideText(label, fade: true).font(.custom(Fonts.family, size: connected && ms != nil ? 12 : 14).weight(.semibold))
+                    .foregroundStyle(labelColor).lineLimit(1).frame(maxWidth: 200)
             }
-            .padding(.bottom, 2)
+            .padding(.bottom, connected && ms != nil ? 2 : 30)
+            .animation(.easeOut(duration: 0.25), value: ms == nil)
         }
         .frame(width: 220, height: 124)
         .accessibilityElement(children: .ignore)
@@ -646,16 +721,23 @@ private struct LatencyCard: View {
 
     private var tiles: some View {
         HStack(spacing: 10) {
-            tile("Jitter", result?.jitter.map { "\($0) ms" } ?? "—")
-            tile("Loss", result.map { "\(Int(($0.loss * 100).rounded()))%" } ?? "—")
+            tile("Jitter", result?.jitter.map { "\($0) ms" })
+            tile("Loss", result.map { "\(Int(($0.loss * 100).rounded()))%" })
                 .help("The share of the \(LatencyTest.probes) probes that got no answer")
         }
     }
 
-    private func tile(_ label: String, _ value: String) -> some View {
+    /// `nil`: nothing to show yet, a blank bar instead of a dash. The last result is dimmed while a new test runs.
+    private func tile(_ label: String, _ value: String?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
-            Text(value).font(.custom(Fonts.family, size: 15).weight(.semibold)).monospacedDigit().foregroundStyle(Palette.ink.color)
+            if let value {
+                SlideText(value).font(.custom(Fonts.family, size: 15).weight(.semibold)).monospacedDigit().foregroundStyle(Palette.ink.color)
+                    .opacity(test.running ? 0.4 : 1).animation(.easeOut(duration: 0.2), value: test.running)
+            } else {
+                RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Glass.control).frame(width: 44, height: 12)
+                    .frame(height: 20, alignment: .center)
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -666,10 +748,7 @@ private struct LatencyCard: View {
         let busy = test.running || model.testing
         let enabled = connected && !busy && server != nil
         return Button(action: run) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
-                Text(test.running ? "Testing… \(Int(((test.progress ?? 0) * 100).rounded()))%" : "Run latency test")
-            }
+            SlideText(test.running ? "Testing… \(livePercent)%" : "Run latency test", fade: true)
             .font(.custom(Fonts.family, size: 14).weight(.semibold))
             .foregroundStyle(connected ? Color.white : Palette.inkSecondary.color)
             .frame(maxWidth: .infinity, minHeight: 46)
@@ -691,6 +770,28 @@ private struct LatencyCard: View {
     }
 
     private func run() { model.runLatencyIfDue(now: true) }
+}
+
+/// A figure or label that slides a few points and fades when its text changes. Cheap (the window server moves a layer; a
+/// `numericText` roll blurs every glyph on the CPU, measured ~20% on Home). Reduce Motion: a plain fade.
+private struct SlideText: View {
+    let text: String
+    /// Fade only, no slide.
+    let fade: Bool
+    /// What identifies the text for the transition. While it stays the same the text changes in place, with no animation (a
+    /// latency test on a good network changes its number every ~100 ms; fading each one flickers). Default: the text itself.
+    let key: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(_ text: String, fade: Bool = false, key: String? = nil) { self.text = text; self.fade = fade; self.key = key ?? text }
+
+    var body: some View {
+        ZStack {
+            Text(text).id(key).transition(reduceMotion || fade ? .opacity : .asymmetric(
+                insertion: .offset(y: 10).combined(with: .opacity), removal: .offset(y: -10).combined(with: .opacity)))
+        }
+        .animation(.easeOut(duration: 0.25), value: key)
+    }
 }
 
 /// The top half of a circle, from the left end over the top, `fraction` of the way to the right end.

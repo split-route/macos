@@ -1,7 +1,7 @@
 import Design
 import SwiftUI
 
-/// The menu bar panel: the connection switch, Smart Select, routing, the default route, and the way to the window or out.
+/// The menu bar panel: the connection switch, Auto Select, routing, the default route, and the way to the window or out.
 /// Anything that needs a sheet (credentials) opens the window on the right page.
 struct MenuPopover: View {
     @EnvironmentObject private var model: AppModel
@@ -153,8 +153,8 @@ struct MenuPopover: View {
     /// The same switch as on Home and the Servers page: on only while connected; turning it on with the connection off connects.
     private var smartSelectRow: some View {
         let on = smartWanted && model.vpnOn
-        return row("Smart Select", on ? "Keeps the fastest server active" : "Off") {
-            PendingToggle("Smart Select", isOn: Binding(get: { on }, set: { v in Task { await model.setSmartSelect(v) } }),
+        return row("Auto Select", on ? "Keeps the fastest server active" : "Off") {
+            PendingToggle("Auto Select", isOn: Binding(get: { on }, set: { v in Task { await model.setSmartSelect(v) } }),
                           pending: model.smartChecking && smartWanted)
         }
     }

@@ -85,13 +85,13 @@ struct GeneralSettingsPage: View {
         }
     }
 
-    // MARK: Smart Select
+    // MARK: Auto Select
 
     private static func every(_ s: Int) -> String { s == 0 ? "Never" : s < 3600 ? "\(s / 60) min" : "\(s / 3600) h" }
     private static func seconds(_ s: Int) -> String { s == 0 ? "Off" : s < 60 ? "\(s) s" : "\(s / 60) min" }
 
     @ViewBuilder private var smartSelectSection: some View {
-        SettingsSection("Smart Select") {
+        SettingsSection("Auto Select") {
             FormRow("Check servers every", detail: "Compare the servers and use the best. Also runs when you turn it on.") {
                 SelectMenu(title: Self.every(smartInterval), options: Prefs.smartIntervals, label: Self.every, selected: smartInterval) { smartInterval = $0 }
             }

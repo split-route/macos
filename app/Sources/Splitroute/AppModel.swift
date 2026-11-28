@@ -30,7 +30,7 @@ final class AppModel: ObservableObject {
     /// The address the internet sees through the active server, and its country; nil until looked up.
     @Published var exitInfo: ExitInfo?
     @Published var exitLookupFailed = false
-    /// What Smart Select last did (or is doing), under its switch on the Servers page.
+    /// What Auto Select last did (or is doing), under its switch on the Servers page.
     @Published var smartNote: String?
     @Published var smartChecking = false
     /// Bumped when the recorded statistics change from outside the page (a reset), so the page reads them again.
@@ -75,7 +75,7 @@ final class AppModel: ObservableObject {
     var subsAttempt: [Int64: Date] = [:]
     var sleepSuspended = false
     var exitKey: String?
-    // Smart Select (AppModel+SmartSelect.swift)
+    // Auto Select (AppModel+SmartSelect.swift)
     var lastProbe = Date.distantPast
     var smartFailures = 0
     var smartPause: Date?

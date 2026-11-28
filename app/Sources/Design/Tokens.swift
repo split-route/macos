@@ -44,7 +44,7 @@ public enum Palette {
     public static let warning = Tone(light: 0x8F5600, dark: 0xF7BC3A)
     /// Home's Routing card.
     public static let violet = Tone(light: 0x6D3FD1, dark: 0xB48CFF)
-    /// Home's Smart Select card.
+    /// Home's Auto Select card.
     public static let coral = Tone(light: 0xB8432F, dark: 0xFF8A7A)
     /// An icon on a `success` fill (Home's connect button while connected).
     public static let onSuccess = Tone(light: 0xFFFFFF, dark: 0x08140E)

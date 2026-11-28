@@ -42,7 +42,7 @@ extension AppModel {
     }
 
     /// Home's latency test runs by itself when a connection comes up or the server changes, and every 10 minutes while it stays up
-    /// (window open or not: 10 requests each time). Not while the Servers test or Smart Select's check is running.
+    /// (window open or not: 10 requests each time). Not while the Servers test or Auto Select's check is running.
     /// `now`: the Run button; the 10 minutes then count from it.
     func runLatencyIfDue(now: Bool = false) {
         guard health == .active, let t = selectedTunnel, let since = connectedSince, !testing, !smartChecking else { return }

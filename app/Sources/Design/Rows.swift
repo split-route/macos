@@ -122,11 +122,13 @@ public struct PageScaffold<Trailing: View, Content: View, Footer: View>: View {
     let footer: Footer
     /// False: no title and no floating bar (Home: the page is its own header).
     let titled: Bool
+    /// False: the header scrolls away with the page and no floating bar takes over (a page that barely scrolls).
+    let floatingBar: Bool
     @State private var scrolled = false
     @Environment(\.pageScrollTarget) private var scrollTarget
-    public init(_ title: String, back: (() -> Void)? = nil, titled: Bool = true, @ViewBuilder trailing: () -> Trailing, @ViewBuilder content: () -> Content,
-                @ViewBuilder footer: () -> Footer) {
-        self.title = title; self.back = back; self.titled = titled; self.trailing = trailing(); self.content = content(); self.footer = footer()
+    public init(_ title: String, back: (() -> Void)? = nil, titled: Bool = true, floatingBar: Bool = true, @ViewBuilder trailing: () -> Trailing,
+                @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
+        self.title = title; self.back = back; self.titled = titled; self.floatingBar = floatingBar; self.trailing = trailing(); self.content = content(); self.footer = footer()
     }
     public var body: some View {
         GeometryReader { geo in
@@ -158,7 +160,7 @@ public struct PageScaffold<Trailing: View, Content: View, Footer: View>: View {
                 VStack(alignment: .leading, spacing: Space.xl) {
                     if titled {
                         PageHeader(title, back: back) { trailing }
-                            .opacity(scrolled ? 0 : 1).allowsHitTesting(!scrolled) // the bar carries them now
+                            .opacity(scrolled && floatingBar ? 0 : 1).allowsHitTesting(!(scrolled && floatingBar)) // the bar carries them now
                             .animation(.easeOut(duration: 0.18), value: scrolled)
                     }
                     // A section title sits close to its panel; the gap above it separates sections.
@@ -179,14 +181,15 @@ public struct PageScaffold<Trailing: View, Content: View, Footer: View>: View {
             .onAppear { scrollToTarget(proxy, after: 0.3) }
             .onChange(of: scrollTarget.wrappedValue) { _, _ in scrollToTarget(proxy, after: 0) }
             }
-            if titled { FloatingBar(title, back: back, visible: scrolled) { trailing } }
+            if titled && floatingBar { FloatingBar(title, back: back, visible: scrolled) { trailing } }
         }
     }
 }
 
 public extension PageScaffold where Footer == EmptyView {
-    init(_ title: String, back: (() -> Void)? = nil, titled: Bool = true, @ViewBuilder trailing: () -> Trailing, @ViewBuilder content: () -> Content) {
-        self.init(title, back: back, titled: titled, trailing: trailing, content: content, footer: { EmptyView() })
+    init(_ title: String, back: (() -> Void)? = nil, titled: Bool = true, floatingBar: Bool = true, @ViewBuilder trailing: () -> Trailing,
+              @ViewBuilder content: () -> Content) {
+        self.init(title, back: back, titled: titled, floatingBar: floatingBar, trailing: trailing, content: content, footer: { EmptyView() })
     }
 }
 
