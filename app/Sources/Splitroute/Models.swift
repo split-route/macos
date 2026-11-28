@@ -104,7 +104,8 @@ struct ImportStatus: Decodable, Equatable {
 
 struct Config: Codable, Equatable {
     var baseURL: String?
-    var disabled = false
+    /// The Routing switch: off, no list applies and only the default route does.
+    var routingOn = true
     var lists: [RouteList] = []
     /// Where traffic no list matches goes: direct, block or a tunnel (`finalTunnel` nil: the selected one).
     var finalAction: Action = .tunnel
@@ -124,7 +125,7 @@ struct Config: Codable, Equatable {
     static let tlsFingerprints = ["chrome", "firefox", "safari", "edge", "ios", "android", "random"]
 
     enum CodingKeys: String, CodingKey {
-        case baseURL = "base_url", disabled, lists, finalAction = "final_action", finalTunnel = "final_tunnel", blockQUIC = "block_quic"
+        case baseURL = "base_url", routingOn = "routing_on", lists, finalAction = "final_action", finalTunnel = "final_tunnel", blockQUIC = "block_quic"
         case blockSTUN = "block_stun", tlsFingerprint = "tls_fingerprint", blockIPv6 = "block_ipv6"
     }
 
@@ -133,7 +134,7 @@ struct Config: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL)
-        disabled = try c.decodeIfPresent(Bool.self, forKey: .disabled) ?? false
+        routingOn = try c.decodeIfPresent(Bool.self, forKey: .routingOn) ?? true
         lists = try c.decodeIfPresent([RouteList].self, forKey: .lists) ?? []
         finalAction = try c.decodeIfPresent(Action.self, forKey: .finalAction) ?? .tunnel
         finalTunnel = try c.decodeIfPresent(String.self, forKey: .finalTunnel)
@@ -200,7 +201,6 @@ struct Tunnel: Decodable, Identifiable, Equatable {
     var serverOverride = ""
     var needsAuth: Bool
     var keyEncrypted: Bool
-    var autoConnect: Bool
     var state: TunnelState
     var error: String?
     /// "auth" or "key" while state is needs_auth.
@@ -218,7 +218,7 @@ struct Tunnel: Decodable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case name, protocolName = "protocol", group, warning, transport, remotes, needsAuth = "needs_auth", keyEncrypted = "key_encrypted",
-             autoConnect = "auto_connect", state, error, need, localIP = "local_ip", remoteIP = "remote_ip",
+             state, error, need, localIP = "local_ip", remoteIP = "remote_ip",
              since, bytesIn = "bytes_in", bytesOut = "bytes_out"
     }
 

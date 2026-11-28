@@ -5,14 +5,14 @@ import GRDB
 // options) is a 0600 file (Secrets), checked against `sha` before it is sent to the service.
 
 extension Store {
-    private static let tunnelColumns = "id, name, kind, profile_sha256, remotes, needs_auth, key_encrypted, auto_connect, subscription_id, warning, server_override, note, country, country_at"
+    private static let tunnelColumns = "id, name, kind, source_sha256, remotes, needs_auth, key_encrypted, subscription_id, warning, server_override, note, country, country_at"
 
     private static func tunnel(_ r: Row) -> StoreTunnel {
         let remotes: String = r["remotes"]
-        return StoreTunnel(id: r["id"], name: r["name"], kind: r["kind"], sha: r["profile_sha256"],
+        return StoreTunnel(id: r["id"], name: r["name"], kind: r["kind"], sha: r["source_sha256"],
                            remotes: remotes.isEmpty ? [] : remotes.components(separatedBy: "\n"),
                            needsAuth: (r["needs_auth"] as Int) == 1, keyEncrypted: (r["key_encrypted"] as Int) == 1,
-                           autoConnect: (r["auto_connect"] as Int) == 1, subscriptionID: r["subscription_id"], warning: r["warning"],
+                           subscriptionID: r["subscription_id"], warning: r["warning"],
                            serverOverride: r["server_override"], note: r["note"],
                            country: r["country"], countryAt: r["country_at"])
     }
@@ -77,10 +77,10 @@ extension Store {
     private static func insert(_ db: Database, _ t: StoreTunnel, now: String) throws -> Int64 {
         guard t.sha.count == 64 else { throw StoreError("A server needs its content's SHA-256.") }
         try db.execute(sql: """
-            INSERT INTO tunnels (name, kind, profile_sha256, remotes, needs_auth, key_encrypted, scripts, auto_connect, subscription_id, warning, position, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, (SELECT coalesce(max(position), -1) + 1 FROM tunnels), ?, ?)
+            INSERT INTO tunnels (name, kind, source_sha256, remotes, needs_auth, key_encrypted, subscription_id, warning, position, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(position), -1) + 1 FROM tunnels), ?, ?)
             """, arguments: [t.name, t.kind, t.sha, t.remotes.joined(separator: "\n"), t.needsAuth ? 1 : 0, t.keyEncrypted ? 1 : 0,
-                             t.autoConnect ? 1 : 0, t.subscriptionID, t.warning, now, now])
+                             t.subscriptionID, t.warning, now, now])
         return db.lastInsertedRowID
     }
 
@@ -149,10 +149,6 @@ extension Store {
         } catch let e as DatabaseError where e.extendedResultCode == .SQLITE_CONSTRAINT_UNIQUE {
             throw StoreError("A server with that name already exists.")
         }
-    }
-
-    func setAutoConnect(_ id: Int64, _ on: Bool) throws {
-        try queue.write { try $0.execute(sql: "UPDATE tunnels SET auto_connect = ?, updated_at = ? WHERE id = ?", arguments: [on ? 1 : 0, Store.stamp(), id]) }
     }
 
     // MARK: Subscriptions
@@ -235,7 +231,7 @@ extension Store {
                 // sides of an UPDATE see the old row, so `remotes` below is still the previous address list.)
                 let remotes = t.remotes.joined(separator: "\n")
                 try db.execute(sql: """
-                    UPDATE tunnels SET profile_sha256 = ?, remotes = ?, warning = ?, updated_at = ?,
+                    UPDATE tunnels SET source_sha256 = ?, remotes = ?, warning = ?, updated_at = ?,
                         country = CASE WHEN remotes = ? THEN country ELSE '' END, country_at = CASE WHEN remotes = ? THEN country_at ELSE 0 END
                     WHERE id = ? AND subscription_id = ?
                     """, arguments: [t.sha, remotes, t.warning, now, remotes, remotes, t.id, id])

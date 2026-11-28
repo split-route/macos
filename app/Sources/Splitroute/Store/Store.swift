@@ -18,7 +18,6 @@ struct StoreTunnel: Equatable, Identifiable {
     var remotes: [String] = []
     var needsAuth = false
     var keyEncrypted = false
-    var autoConnect = false
     var subscriptionID: Int64?
     var warning = ""
     /// OpenVPN only: "host" or "host:port" used in place of the profile's remote lines. Empty: the profile's.
@@ -192,7 +191,7 @@ final class Store: @unchecked Sendable {
 
     static func read(_ db: Database) throws -> Config {
         guard let s = try Row.fetchOne(db, sql: """
-            SELECT s.base_url, s.disabled, s.final_action, s.block_quic, s.block_stun, s.tls_fingerprint, s.block_ipv6, p.name AS profile,
+            SELECT s.base_url, s.routing_on, s.final_action, s.block_quic, s.block_stun, s.tls_fingerprint, s.block_ipv6, p.name AS profile,
                    t.name AS final_tunnel
             FROM settings s JOIN profiles p ON p.id = \(Store.activeProfile) LEFT JOIN tunnels t ON t.id = s.final_tunnel_id WHERE s.id = 1
             """) else {
@@ -203,7 +202,7 @@ final class Store: @unchecked Sendable {
         cfg.profiles = try String.fetchAll(db, sql: "SELECT name FROM profiles ORDER BY position, id")
         let base: String = s["base_url"]
         cfg.baseURL = base.isEmpty ? nil : base
-        cfg.disabled = (s["disabled"] as Int) == 1
+        cfg.routingOn = (s["routing_on"] as Int) == 1
         cfg.finalAction = Action(rawValue: s["final_action"]) ?? .tunnel
         cfg.finalTunnel = s["final_tunnel"]
         cfg.blockQUIC = (s["block_quic"] as Int) == 1
@@ -249,8 +248,8 @@ final class Store: @unchecked Sendable {
             finalID = id
         }
         // The default route is global (it applies whichever profile is active); the lists written below are the active profile's.
-        try db.execute(sql: "UPDATE settings SET base_url = ?, disabled = ?, final_action = ?, final_tunnel_id = ?, block_quic = ?, block_stun = ?, tls_fingerprint = ?, block_ipv6 = ? WHERE id = 1",
-                       arguments: [cfg.baseURL ?? "", cfg.disabled ? 1 : 0, cfg.finalAction.rawValue, finalID, cfg.blockQUIC ? 1 : 0, cfg.blockSTUN ? 1 : 0, cfg.tlsFingerprint, cfg.blockIPv6 ? 1 : 0])
+        try db.execute(sql: "UPDATE settings SET base_url = ?, routing_on = ?, final_action = ?, final_tunnel_id = ?, block_quic = ?, block_stun = ?, tls_fingerprint = ?, block_ipv6 = ? WHERE id = 1",
+                       arguments: [cfg.baseURL ?? "", cfg.routingOn ? 1 : 0, cfg.finalAction.rawValue, finalID, cfg.blockQUIC ? 1 : 0, cfg.blockSTUN ? 1 : 0, cfg.tlsFingerprint, cfg.blockIPv6 ? 1 : 0])
         let profileID = try Int64.fetchOne(db, sql: "SELECT \(Store.activeProfile)") ?? 1
         var existing: [String: (id: Int64, source: String)] = [:]
         for r in try Row.fetchAll(db, sql: "SELECT id, name, source FROM lists WHERE profile_id = ?", arguments: [profileID]) { existing[r["name"]] = (r["id"], r["source"]) }
@@ -375,7 +374,7 @@ final class Store: @unchecked Sendable {
             try db.execute(sql: "DELETE FROM entries WHERE list_id = ?", arguments: [id])
             let (rows, _) = try Entries.rows(lines)
             for (i, e) in rows.enumerated() {
-                try db.execute(sql: "INSERT INTO entries (list_id, position, kind, value, note) VALUES (?, ?, ?, ?, '')", arguments: [id, i, e.kind, e.value])
+                try db.execute(sql: "INSERT INTO entries (list_id, position, kind, value) VALUES (?, ?, ?, ?)", arguments: [id, i, e.kind, e.value])
             }
             let now = Store.stamp()
             try db.execute(sql: """

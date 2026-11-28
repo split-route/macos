@@ -92,8 +92,8 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(cfg.lists.map(\.name), ["feed"])
         XCTAssertEqual(cfg.finalTunnel, "Work", "the default route moved to the profile")
         XCTAssertEqual(try s.importLines("feed"), ["ads.example.net"])
-        // Migration 25 made the route global again: it is in settings, and the profiles hold none.
-        XCTAssertEqual(try s.queue.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM profiles WHERE final_tunnel_id IS NOT NULL") }, 0)
+        // Migration 24 made the route global again (it is in settings) and 25 dropped the profiles' columns for it.
+        XCTAssertFalse(try s.queue.read { try $0.columns(in: "profiles").map(\.name) }.contains("final_tunnel_id"))
         XCTAssertEqual(try s.queue.read { try Int.fetchOne($0, sql: "PRAGMA foreign_keys") }, 1)
         XCTAssertEqual(try DatabaseQueue(path: path + ".v\(before)").read { try Int.fetchOne($0, sql: "PRAGMA user_version") }, before)
     }
@@ -177,6 +177,63 @@ final class StoreTests: XCTestCase {
 
     /// Migration 25: the default route is global again. The active profile's becomes the global one, and the profiles' own are cleared so
     /// they can't block deleting a server.
+    /// Migration 25 tidies names and integrity: every value survives, `disabled` turns into its inverse, a dangling active
+    /// profile is repaired, and the dropped columns are gone.
+    func testTidyMigrationKeepsEveryValue() throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent("db.sqlite").path
+        let q = try DatabaseQueue(path: path)
+        let before = try XCTUnwrap(Schema.migrations.firstIndex { $0.contains("Integrity and names") })
+        let sha = String(repeating: "c", count: 64)
+        try q.write { db in
+            for m in Schema.migrations.prefix(before) { try db.execute(sql: m) }
+            try db.execute(sql: "PRAGMA user_version = \(before)")
+            try db.execute(sql: "INSERT INTO settings (id, created_at, migrated_from) VALUES (1, 'then', 'daemon')")
+            try db.execute(sql: "INSERT INTO subscriptions (id, name, created_at, updated_at) VALUES (4, 'Sub', 'x', 'x')")
+            try db.execute(sql: """
+                INSERT INTO tunnels (id, name, kind, profile_sha256, remotes, needs_auth, auto_connect, scripts, subscription_id, position, created_at, updated_at, note, country)
+                VALUES (9, 'Work', 'vless', '\(sha)', 'a:1', 1, 1, 'up', 4, 0, 'x', 'x', 'mine', 'DE')
+                """)
+            try db.execute(sql: "INSERT INTO profiles (id, name, position, created_at) VALUES (3, 'Other', 1, 'x')")
+            try db.execute(sql: "INSERT INTO lists (id, profile_id, name, source, action, tunnel_id, position, note, created_at, updated_at) VALUES (5, 3, 'L', 'import', 'tunnel', 9, 0, 'old', 'x', 'x')")
+            try db.execute(sql: "INSERT INTO import_sources (list_id, url) VALUES (5, 'https://example.com/l')")
+            try db.execute(sql: "INSERT INTO entries (list_id, position, kind, value, note) VALUES (5, 0, 'domain', 'example.com', 'n')")
+            try db.execute(sql: """
+                UPDATE settings SET disabled = 1, vpn_on = 1, selected_tunnel_id = 9, final_action = 'tunnel', final_tunnel_id = 9, kill_switch = 1,
+                    kill_switch_lan = 0, bootstrap = 'system', block_quic = 1, block_stun = 1, block_ipv6 = 0, tls_fingerprint = 'chrome', active_profile_id = 77
+                """)
+        }
+        try q.close()
+        let s = try Store(path: path)
+        let row = try XCTUnwrap(try s.queue.read { try Row.fetchOne($0, sql: "SELECT * FROM settings") })
+        XCTAssertEqual(row["routing_on"] as Int, 0, "disabled = 1 is Routing off")
+        XCTAssertEqual(row["active_profile_id"] as Int64, 1, "a profile that doesn't exist becomes the first one")
+        XCTAssertEqual(row["migrated_from"] as String, "daemon")
+        XCTAssertEqual(row["created_at"] as String, "then")
+        XCTAssertEqual(try s.vpn(), Store.VPN(on: true, selected: 9))
+        XCTAssertEqual(try s.killSwitch(), Store.KillSwitch(on: true, lan: false))
+        XCTAssertEqual(try s.bootstrap(), "system")
+        let c = try s.config()
+        XCTAssertFalse(c.routingOn)
+        XCTAssertEqual(c.finalTunnel, "Work")
+        XCTAssertTrue(c.blockQUIC); XCTAssertTrue(c.blockSTUN); XCTAssertFalse(c.blockIPv6)
+        XCTAssertEqual(c.tlsFingerprint, "chrome")
+        let t = try XCTUnwrap(try s.tunnels().first)
+        XCTAssertEqual([t.sha, t.name, t.note, t.country], [sha, "Work", "mine", "DE"])
+        XCTAssertEqual(t.subscriptionID, 4)
+        XCTAssertTrue(t.needsAuth)
+        let columns = try s.queue.read { db in try ["tunnels", "lists", "entries"].map { try db.columns(in: $0).map(\.name) } }
+        XCTAssertFalse(columns[0].contains("auto_connect") || columns[0].contains("scripts") || columns[0].contains("profile_sha256"))
+        XCTAssertFalse(columns[1].contains("note") || columns[2].contains("note"))
+        try s.setActiveProfile("Other")
+        XCTAssertEqual(try s.importLines("L"), ["full:example.com"], "entries and their list survive")
+        XCTAssertThrowsError(try s.queue.write { try $0.execute(sql: "UPDATE settings SET active_profile_id = 99") }, "the active profile is a reference now")
+        XCTAssertThrowsError(try s.queue.write { try $0.execute(sql: "DELETE FROM profiles WHERE id = 3") }, "the active profile can't be deleted from under the settings")
+        let indexes = try s.queue.read { try String.fetchAll($0, sql: "SELECT name FROM sqlite_master WHERE type = 'index'") }
+        XCTAssertTrue(indexes.contains("lists_tunnel") && indexes.contains("tunnels_subscription"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".v\(before)"), "a rebuild leaves a copy to go back to")
+    }
+
     func testTheDefaultRouteMovesBackToSettingsFromTheActiveProfile() throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let path = dir.appendingPathComponent("db.sqlite").path
@@ -196,7 +253,7 @@ final class StoreTests: XCTestCase {
         let c = try s.config()
         XCTAssertEqual(c.finalAction, .tunnel)
         XCTAssertEqual(c.finalTunnel, "Work", "the active profile's route is the global one")
-        XCTAssertEqual(try s.queue.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM profiles WHERE final_tunnel_id IS NOT NULL OR final_action <> 'tunnel'") }, 0)
+        XCTAssertEqual(try s.queue.read { try $0.columns(in: "profiles").map(\.name) }, ["id", "name", "position", "created_at"], "the profiles' routes are gone (migration 25)")
         XCTAssertThrowsError(try s.removeTunnel(1), "the global default route holds the server")
     }
 
@@ -205,7 +262,7 @@ final class StoreTests: XCTestCase {
     func testWhichServersCountAsUp() {
         func server(_ protocolName: String, _ state: TunnelState) -> Tunnel {
             Tunnel(name: "x", protocolName: protocolName, group: nil, warning: nil, transport: nil, remotes: nil, needsAuth: false,
-                   keyEncrypted: false, autoConnect: false, state: state)
+                   keyEncrypted: false, state: state)
         }
         XCTAssertTrue(AppModel.isUp(server("vless", .disconnected), engineRunning: true))
         XCTAssertFalse(AppModel.isUp(server("vless", .disconnected), engineRunning: false), "no engine, nothing carries traffic")

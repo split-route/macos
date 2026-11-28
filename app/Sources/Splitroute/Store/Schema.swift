@@ -393,5 +393,75 @@ WHERE id = 1 AND EXISTS (SELECT 1 FROM profiles WHERE id = settings.active_profi
 
 UPDATE profiles SET final_action = 'tunnel', final_tunnel_id = NULL;
 """#,
+#"""
+-- splitroute: foreign_keys=off
+-- Integrity and names, nothing the app does changes:
+-- - settings is rebuilt so active_profile_id references profiles (ADD COLUMN couldn't add the reference with a non-null
+--   default); a value that names no profile, which nothing should have written, becomes the first profile. `disabled` (the
+--   lists were off) becomes `routing_on`, its inverse: the Routing switch the app shows, named like vpn_on.
+-- - profiles is rebuilt without final_action and final_tunnel_id, unused since migration 24 (the default route is global
+--   again); the reference to tunnels is why DROP COLUMN can't do it.
+-- - tunnels.profile_sha256 is the hash of whatever the tunnel runs (an OpenVPN profile or a link's options): source_sha256.
+--   auto_connect (never set by the app) and scripts (always empty) go.
+-- - lists.note and entries.note go: the "#" lines of old custom lists became fields in migration 15, and nothing has
+--   written a note since.
+-- - The columns that reference another table get an index (lists.tunnel_id, tunnels.subscription_id), so a removal's
+--   RESTRICT check and a subscription's queries don't scan the table.
+-- Ids are kept, so every reference still points at the same row; the runner turns foreign keys off for the rebuilds and
+-- checks them before it commits.
+
+CREATE TABLE settings_new (
+    id                 INTEGER PRIMARY KEY CHECK (id = 1),
+    created_at         TEXT    NOT NULL,
+    migrated_from      TEXT    NOT NULL DEFAULT '', -- the legacy migration's state: '', 'daemon:pending' or 'daemon'
+    base_url           TEXT    NOT NULL DEFAULT '' CHECK (base_url = '' OR base_url LIKE 'https://%'), -- release lists; '': the default
+    vpn_on             INTEGER NOT NULL DEFAULT 0 CHECK (vpn_on IN (0, 1)),
+    selected_tunnel_id INTEGER REFERENCES tunnels (id) ON DELETE SET NULL,
+    routing_on         INTEGER NOT NULL DEFAULT 1 CHECK (routing_on IN (0, 1)),
+    active_profile_id  INTEGER NOT NULL DEFAULT 1 REFERENCES profiles (id) ON DELETE RESTRICT,
+    final_action       TEXT    NOT NULL DEFAULT 'tunnel' CHECK (final_action IN ('direct', 'block', 'tunnel')),
+    final_tunnel_id    INTEGER REFERENCES tunnels (id) ON DELETE RESTRICT,
+    kill_switch        INTEGER NOT NULL DEFAULT 0 CHECK (kill_switch IN (0, 1)),
+    kill_switch_lan    INTEGER NOT NULL DEFAULT 1 CHECK (kill_switch_lan IN (0, 1)),
+    bootstrap          TEXT    NOT NULL DEFAULT '' CHECK (length(bootstrap) <= 45),
+    block_quic         INTEGER NOT NULL DEFAULT 0 CHECK (block_quic IN (0, 1)),
+    block_stun         INTEGER NOT NULL DEFAULT 0 CHECK (block_stun IN (0, 1)),
+    block_ipv6         INTEGER NOT NULL DEFAULT 1 CHECK (block_ipv6 IN (0, 1)),
+    tls_fingerprint    TEXT    NOT NULL DEFAULT '' CHECK (tls_fingerprint IN ('', 'chrome', 'firefox', 'safari', 'edge', 'ios', 'android', 'random'))
+);
+
+INSERT INTO settings_new (id, created_at, migrated_from, base_url, vpn_on, selected_tunnel_id, routing_on, active_profile_id, final_action,
+                          final_tunnel_id, kill_switch, kill_switch_lan, bootstrap, block_quic, block_stun, block_ipv6, tls_fingerprint)
+SELECT id, created_at, migrated_from, base_url, vpn_on, selected_tunnel_id, CASE disabled WHEN 1 THEN 0 ELSE 1 END,
+       CASE WHEN EXISTS (SELECT 1 FROM profiles p WHERE p.id = s.active_profile_id) THEN active_profile_id
+            ELSE (SELECT id FROM profiles ORDER BY position, id LIMIT 1) END,
+       final_action, final_tunnel_id, kill_switch, kill_switch_lan, bootstrap, block_quic, block_stun, block_ipv6, tls_fingerprint
+FROM settings s;
+
+DROP TABLE settings;
+ALTER TABLE settings_new RENAME TO settings;
+
+CREATE TABLE profiles_new (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT    NOT NULL UNIQUE CHECK (length(name) BETWEEN 1 AND 64),
+    position   INTEGER NOT NULL,
+    created_at TEXT    NOT NULL
+);
+
+INSERT INTO profiles_new (id, name, position, created_at) SELECT id, name, position, created_at FROM profiles;
+
+DROP TABLE profiles;
+ALTER TABLE profiles_new RENAME TO profiles;
+
+ALTER TABLE tunnels RENAME COLUMN profile_sha256 TO source_sha256;
+ALTER TABLE tunnels DROP COLUMN auto_connect;
+ALTER TABLE tunnels DROP COLUMN scripts;
+
+ALTER TABLE lists DROP COLUMN note;
+ALTER TABLE entries DROP COLUMN note;
+
+CREATE INDEX lists_tunnel ON lists (tunnel_id);
+CREATE INDEX tunnels_subscription ON tunnels (subscription_id);
+"""#,
     ]
 }

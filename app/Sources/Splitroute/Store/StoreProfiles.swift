@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-// Routing profiles: each has its own lists and its own default route; one is active (`settings.active_profile_id`) and is
+// Routing profiles: each has its own lists (the default route is global); one is active (`settings.active_profile_id`) and is
 // what `config()` and every list query by name see. Switching changes what the service runs; nothing is copied or deleted.
 
 extension Store {
@@ -26,7 +26,7 @@ extension Store {
         }
     }
 
-    /// Adds a profile with no lists (its default route is the active server) and makes it the active one. Returns the name
+    /// Adds a profile with no lists and makes it the active one. Returns the name
     /// it was given.
     @discardableResult
     func createProfile(_ raw: String) throws -> String {

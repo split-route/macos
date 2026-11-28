@@ -17,12 +17,12 @@ extension AppModel {
     }
 
     /// Whether the lists are applied. Off, only the default route is left.
-    var routingOn: Bool { !(config?.disabled ?? false) }
+    var routingOn: Bool { config?.routingOn ?? true }
 
     func setRoutingOn(_ on: Bool) async {
         pending.insert("routing")
         defer { pending.remove("routing") }
-        await edit("routing") { try self.update { var c = $0; c.disabled = !on; return c } }
+        await edit("routing") { try self.update { var c = $0; c.routingOn = on; return c } }
     }
 
     // MARK: Profiles

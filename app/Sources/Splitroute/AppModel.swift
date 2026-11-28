@@ -271,7 +271,7 @@ final class AppModel: ObservableObject {
             else if !st.lastError.isEmpty { warnings.append("import \(st.name): last download failed (\(st.lastError)); using the earlier copy") }
         }
         warnings += releaseWarnings
-        let next = Status(version: s.version, enabled: !(config?.disabled ?? false), running: s.running, connected: s.connected, lists: s.lists,
+        let next = Status(version: s.version, enabled: config?.routingOn ?? true, running: s.running, connected: s.connected, lists: s.lists,
                           fetched: lastRelease.map(Store.stamp) ?? "", warnings: warnings.isEmpty ? nil : warnings, error: s.error?.nilIfEmpty,
                           imports: imports.isEmpty ? nil : imports)
         if next != status { status = next }
@@ -314,7 +314,7 @@ final class AppModel: ObservableObject {
             let ws = service?.tunnels[t.coreID]
             var tn = Tunnel(name: t.name, protocolName: t.kind, group: t.subscriptionID.flatMap { groups[$0] }, warning: t.warning.nilIfEmpty, transport: transport(of: t),
                             remotes: t.remotes.isEmpty ? nil : t.remotes, serverOverride: t.serverOverride, needsAuth: t.needsAuth, keyEncrypted: t.keyEncrypted,
-                            autoConnect: t.autoConnect, state: ws?.state ?? .disconnected)
+                            state: ws?.state ?? .disconnected)
             tn.rowID = t.id
             tn.note = t.note
             tn.country = t.country
