@@ -73,7 +73,10 @@ struct ImportState: Equatable {
 
 /// The settings database: lists, tunnels, subscriptions, the VPN switch. The app owns it; the service
 /// never sees it. Every change validates and commits in one transaction.
-final class Store {
+///
+/// Sendable: every read and write goes through `queue` (GRDB's serialized, thread-safe DatabaseQueue), and the one piece of
+/// mutable state of its own, the entry-count cache, is guarded by `countLock`. Snapshots and statistics read it off the main actor.
+final class Store: @unchecked Sendable {
     static let maxTunnels = 5000
 
     let queue: DatabaseQueue
@@ -158,7 +161,8 @@ final class Store {
 
     // MARK: Time
 
-    private static let formatter: ISO8601DateFormatter = {
+    /// ISO8601DateFormatter is thread-safe (Foundation's formatters are since macOS 10.9), so one is shared.
+    nonisolated(unsafe) private static let formatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f

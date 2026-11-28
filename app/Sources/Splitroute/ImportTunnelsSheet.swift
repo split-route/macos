@@ -178,7 +178,7 @@ struct ImportTunnelsSheet: View {
     }
 
     /// Adds what the QR codes in a picture say, one per line; says so when there is none.
-    private func addQR(from read: @escaping () -> [String]) {
+    private func addQR(from read: @escaping @Sendable () -> [String]) {
         error = nil
         Task {
             let found = await Task.detached { read() }.value

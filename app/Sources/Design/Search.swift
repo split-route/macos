@@ -39,13 +39,13 @@ public enum Highlight {
 
 /// The text of every row inside a section, so the section can tell whether the search matches anything in it.
 struct RowTextsKey: PreferenceKey {
-    static var defaultValue: [String] = []
+    static let defaultValue: [String] = []
     static func reduce(value: inout [String], nextValue: () -> [String]) { value += nextValue() }
 }
 
 /// How many sections of a page the search leaves visible.
 private struct ShownSectionsKey: PreferenceKey {
-    static var defaultValue = 0
+    static let defaultValue = 0
     static func reduce(value: inout Int, nextValue: () -> Int) { value += nextValue() }
 }
 

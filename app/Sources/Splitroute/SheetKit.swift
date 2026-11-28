@@ -197,11 +197,11 @@ struct AppRow: View {
 }
 
 
-private struct ClosePageKey: EnvironmentKey { static let defaultValue: () -> Void = {} }
+private struct ClosePageKey: EnvironmentKey { static let defaultValue: @Sendable @MainActor () -> Void = {} }
 
 extension EnvironmentValues {
     /// Leaves the page of the Routing section that is open (adding or editing a list) and returns to the lists.
-    var closePage: () -> Void {
+    var closePage: @MainActor @Sendable () -> Void {
         get { self[ClosePageKey.self] }
         set { self[ClosePageKey.self] = newValue }
     }
