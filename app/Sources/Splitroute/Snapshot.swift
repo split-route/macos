@@ -12,6 +12,14 @@ func snapshotSettings(_ window: NSWindow, model: AppModel, popover: AnyView, to 
     if ProcessInfo.processInfo.environment["SPLITROUTE_SNAPSHOT_TALL"] != nil {
         window.setContentSize(NSSize(width: 920, height: 2400))
     }
+    // SPLITROUTE_SNAPSHOT_NARROW=1: the smallest window.
+    if ProcessInfo.processInfo.environment["SPLITROUTE_SNAPSHOT_NARROW"] != nil {
+        window.setContentSize(NSSize(width: 910, height: 700))
+    }
+    // SPLITROUTE_SNAPSHOT_WIDE=1: a large window, for the layouts that go side by side.
+    if ProcessInfo.processInfo.environment["SPLITROUTE_SNAPSHOT_WIDE"] != nil {
+        window.setContentSize(NSSize(width: 1400, height: 900))
+    }
     for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         NSApp.appearance = NSAppearance(named: appearance)
         for page in Destination.allCases {

@@ -3,18 +3,16 @@ import Foundation
 // What the Statistics page shows for a range: which buckets, how they are grouped and what they add up to. Pure, so it is tested.
 
 enum StatsRange: String, CaseIterable, Identifiable {
-    case connection = "Connection", today = "Today", week = "Week", month = "Month", quarter = "3 Months"
+    case today = "Today", week = "Week", month = "Month", quarter = "3 Months"
     var id: String { rawValue }
 }
 
 enum StatsGranularity {
-    case fiveMinutes, halfHour, hour, day
+    case hour, day
 
     /// How long one column is.
     var seconds: TimeInterval {
         switch self {
-        case .fiveMinutes: return 300
-        case .halfHour: return 1800
         case .hour: return 3600
         case .day: return 86400
         }
@@ -44,28 +42,22 @@ struct TrafficTotals: Equatable {
 }
 
 enum StatsData {
-    /// Where the range starts: the connection's start (nil when there is none), today's midnight, or that many days back.
-    static func start(of range: StatsRange, now: Date, connectedSince: Date?, calendar: Calendar = .current) -> Date? {
+    /// Where the range starts: today's midnight, or that many days back. (The current connection is on Home.)
+    static func start(of range: StatsRange, now: Date, calendar: Calendar = .current) -> Date {
+        let today = calendar.startOfDay(for: now)
         switch range {
-        case .connection: return connectedSince
-        case .today: return calendar.startOfDay(for: now)
-        case .week: return calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now))
-        case .month: return calendar.date(byAdding: .day, value: -29, to: calendar.startOfDay(for: now))
-        case .quarter: return calendar.date(byAdding: .day, value: -89, to: calendar.startOfDay(for: now))
+        case .today: return today
+        case .week: return calendar.date(byAdding: .day, value: -6, to: today) ?? today
+        case .month: return calendar.date(byAdding: .day, value: -29, to: today) ?? today
+        case .quarter: return calendar.date(byAdding: .day, value: -89, to: today) ?? today
         }
     }
 
-    /// Half hours for today, days for the longer ranges; a connection is shown by the 5 minutes until it is 3 hours old, then by the hour.
-    static func granularity(of range: StatsRange, start: Date, now: Date) -> StatsGranularity {
-        switch range {
-        case .connection: return now.timeIntervalSince(start) <= 3 * 3600 ? .fiveMinutes : .hour
-        case .today: return .halfHour
-        case .week, .month, .quarter: return .day
-        }
-    }
+    /// Hours for today, days for the longer ranges.
+    static func granularity(of range: StatsRange) -> StatsGranularity { range == .today ? .hour : .day }
 
     /// The time the chart spans: the whole range, so a month with one day of traffic is a thin bar among thirty empty days, not
-    /// one wide bar. Today is the whole day; a connection runs from its start to now and is never narrower than half an hour.
+    /// one wide bar. Today is the whole day.
     static func domain(of range: StatsRange, start: Date, now: Date, granularity g: StatsGranularity, calendar: Calendar = .current) -> ClosedRange<Date> {
         let unit = g.seconds
         var lower = start
@@ -74,14 +66,9 @@ enum StatsData {
         case .day:
             lower = calendar.startOfDay(for: start)
             upper = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now.addingTimeInterval(unit)
-        case .halfHour, .hour:
+        case .hour:
             lower = calendar.dateInterval(of: .hour, for: start)?.start ?? start
-            upper = range == .today ? (calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now.addingTimeInterval(unit))
-                                    : (calendar.dateInterval(of: .hour, for: now)?.end ?? now.addingTimeInterval(unit))
-        case .fiveMinutes:
-            lower = Date(timeIntervalSince1970: (start.timeIntervalSince1970 / 300).rounded(.down) * 300)
-            upper = Date(timeIntervalSince1970: ((now.timeIntervalSince1970 / 300).rounded(.down) + 1) * 300)
-            upper = max(upper, lower.addingTimeInterval(1800))
+            upper = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now.addingTimeInterval(unit)
         }
         return lower...max(upper, lower.addingTimeInterval(unit))
     }
@@ -92,10 +79,6 @@ enum StatsData {
         for r in rows {
             let key: Date
             switch g {
-            case .fiveMinutes: key = r.date
-            case .halfHour:
-                let hour = calendar.dateInterval(of: .hour, for: r.date)?.start ?? r.date
-                key = r.date.timeIntervalSince(hour) >= 1800 ? hour.addingTimeInterval(1800) : hour
             case .hour: key = calendar.dateInterval(of: .hour, for: r.date)?.start ?? r.date
             case .day: key = calendar.startOfDay(for: r.date)
             }
@@ -119,6 +102,28 @@ enum StatsData {
         if big.1 > 0 { out.append((big.0, 0, big.1)) }
         if small.1 > 0 { out.append((small.0, 0, small.1)) }
         return out
+    }
+
+    /// The columns after a refresh. `fresh` is every bucket from the start of the newest column in `old` on (`refetchFrom`): only that
+    /// column can still grow (buckets are stored oldest first, the newest may be filling), so it and any newer ones are rebuilt and
+    /// the rest is kept. A refresh reads a few rows instead of the whole range. No `old`: `fresh` is the whole range.
+    static func merged(_ old: [TrafficPoint], fresh: [TrafficBucket], by g: StatsGranularity, calendar: Calendar = .current) -> [TrafficPoint] {
+        guard let tail = old.last?.date else { return points(fresh, by: g, calendar: calendar) }
+        return old.dropLast() + points(fresh.filter { $0.date >= tail }, by: g, calendar: calendar)
+    }
+
+    /// The first bucket a refresh reads: the newest column's start (every column starts on a bucket: local hours and days are
+    /// whole 5 minutes from UTC), else the range's start.
+    static func refetchFrom(_ old: [TrafficPoint], rangeFrom: Int) -> Int {
+        old.last.map { max(Store.bucket(of: $0.date), rangeFrom) } ?? rangeFrom
+    }
+
+    /// The totals of the columns (the same as of their buckets: sums and the highest peak).
+    static func totals(_ points: [TrafficPoint]) -> TrafficTotals {
+        points.reduce(into: TrafficTotals()) { t, p in
+            t.directDown += p.directDown; t.directUp += p.directUp; t.proxyDown += p.proxyDown; t.proxyUp += p.proxyUp
+            t.peakDown = max(t.peakDown, p.peakDown); t.peakUp = max(t.peakUp, p.peakUp)
+        }
     }
 
     static func totals(_ rows: [TrafficBucket]) -> TrafficTotals {

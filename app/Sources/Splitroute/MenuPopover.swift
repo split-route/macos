@@ -1,11 +1,12 @@
 import Design
 import SwiftUI
 
-/// The menu bar panel: the connection switch, the kill switch, the default route, and the way to the window or out.
+/// The menu bar panel: the connection switch, Smart Select, routing, the default route, and the way to the window or out.
 /// Anything that needs a sheet (credentials) opens the window on the right page.
 struct MenuPopover: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var updater: AppUpdater
+    @AppStorage(Prefs.smartSelect) private var smartWanted = false
     let openApp: (Destination) -> Void
     let quit: () -> Void
     /// Reports the content's size, so the panel around it can follow when a row appears or goes.
@@ -30,7 +31,7 @@ struct MenuPopover: View {
             } else {
                 connectionRow
                 serverRow
-                killSwitchRow
+                smartSelectRow
                 routingRow
                 profileRow
                 defaultRouteRow
@@ -149,11 +150,12 @@ struct MenuPopover: View {
         }
     }
 
-    private var killSwitchRow: some View {
-        let detail = model.killSwitchOn ? (model.killSwitchArmed ? "Blocking leaks" : "Not active") : "Off"
-        return row("Kill Switch", detail, dimmed: !connected) {
-            PendingToggle("Kill Switch", isOn: Binding(get: { model.killSwitchOn }, set: { on in if !on && !model.confirmKillSwitchOff() { return }; Task { await model.setKillSwitch(on: on) } }),
-                          pending: model.pending.contains("killswitch"))
+    /// The same switch as on Home and the Servers page: on only while connected; turning it on with the connection off connects.
+    private var smartSelectRow: some View {
+        let on = smartWanted && model.vpnOn
+        return row("Smart Select", on ? "Keeps the fastest server active" : "Off") {
+            PendingToggle("Smart Select", isOn: Binding(get: { on }, set: { v in Task { await model.setSmartSelect(v) } }),
+                          pending: model.smartChecking && smartWanted)
         }
     }
 

@@ -29,7 +29,7 @@ public enum Highlight {
         var from = text.startIndex
         while from < text.endIndex, let r = text.range(of: q, options: options, range: from..<text.endIndex) {
             if let lo = AttributedString.Index(r.lowerBound, within: out), let hi = AttributedString.Index(r.upperBound, within: out) {
-                out[lo..<hi].backgroundColor = Accent.color.opacity(0.4)
+                out[lo..<hi][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = Accent.color.opacity(0.4) // by key type: a key path to it is not Sendable
             }
             from = r.upperBound
         }

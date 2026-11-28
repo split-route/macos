@@ -15,7 +15,6 @@ enum Prefs {
     static let confirmProfile = "confirmProfile" // ask before another routing profile is made active (default on)
     static let speedUnit = "speedUnit" // "mbps" (the default) or "mbs": how a speed is written
     // Statistics (AppModel+Stats.swift)
-    static let recordStats = "recordStats" // count the bytes the engine carries and keep them for 3 months (default on)
     // Smart Select (AppModel+SmartSelect.swift). The key keeps its old name: it was "Switch servers automatically".
     static let smartSelect = "autoSwitch" // keep the active server the best one (default off)
     static let smartInterval = "smartInterval" // seconds between full latency checks; 0 never

@@ -197,6 +197,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.async { self.settingsWindow?.makeFirstResponder(nil) }
     }
 
+    /// Minimized, hidden, on another Space or fully covered: the window reports it as occluded, and the live pages stop drawing.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let w = notification.object as? NSWindow else { return }
+        let on = w.isVisible && w.occlusionState.contains(.visible)
+        if model.settingsVisible != on { model.settingsVisible = on }
+    }
+
     func windowWillClose(_ notification: Notification) {
         model.settingsVisible = false
         NSApp.setActivationPolicy(.accessory)

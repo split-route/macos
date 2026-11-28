@@ -17,15 +17,22 @@ struct SettingsView: View {
         .foregroundStyle(Palette.ink.color)
         .environment(\.pageScrollTarget, Binding(get: { model.settingsScrollTarget }, set: { model.settingsScrollTarget = $0 }))
         .frame(minWidth: 910, minHeight: 545)
-        .onAppear { if model.settingsVisible { model.traffic.start() } }
-        .onChange(of: model.settingsVisible) { _, open in if open { model.traffic.start() } else { model.traffic.stop() } }
+        .onAppear { followTraffic() }
+        .onChange(of: model.settingsVisible) { _, _ in followTraffic() }
+        .onChange(of: page) { _, _ in followTraffic() }
+    }
+
+    /// The speed is read only while Home is on screen. Coming back costs nothing: the service keeps the last two minutes, and the
+    /// first read fetches everything after the newest sample the chart has.
+    private func followTraffic() {
+        if model.settingsVisible && page == .home { model.traffic.start() } else { model.traffic.stop() }
     }
 
     /// The page for the selected destination; the pages cross-fade.
     private var pages: some View {
         ZStack {
             switch page {
-            case .home: HomePage(traffic: model.traffic, go: { page = $0 }).transition(.opacity)
+            case .home: HomePage(go: { page = $0 }).transition(.opacity)
             case .tunnels: TunnelsPage().transition(.opacity)
             case .lists: ListsPage().transition(.opacity)
             case .statistics: StatisticsPage().transition(.opacity)

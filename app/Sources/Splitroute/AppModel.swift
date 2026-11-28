@@ -43,12 +43,21 @@ final class AppModel: ObservableObject {
     @Published var searches: [String: String] = [:]
     /// Speed through the engine; sampled while the window is open, so Home's chart survives a visit to another page.
     let traffic = TrafficMonitor()
+    /// Home's latency test of the active server: its own object, so its progress redraws only its card.
+    let latency = LatencyTest()
     /// Lists being downloaded now, or whose last download failed; a finished one is removed.
     @Published var downloads: [String: Fetch.DownloadState] = [:]
     /// The last error per row or sheet (keys like "list:Work", "preset", "baseURL"), shown under that row until it next succeeds.
-    @Published var errors: [String: String] = [:]
-    /// While the settings window is open, the config is re-read on every poll.
-    var settingsVisible = false
+    /// Written only when it changes: the poll clears keys on every pass, and each write to a published value redraws every view
+    /// that watches the model, whether or not anything changed.
+    var errors: [String: String] {
+        get { errorTable }
+        set { if newValue != errorTable { errorTable = newValue } }
+    }
+    @Published private var errorTable: [String: String] = [:]
+    /// The window is open and some of it is on screen (not closed, minimized, hidden, on another Space or covered): live pages
+    /// draw and sample only then. The connection doesn't depend on it.
+    @Published var settingsVisible = false
 
     let files: AppFiles
     private(set) var store: Store?
@@ -98,7 +107,6 @@ final class AppModel: ObservableObject {
             let l = ServiceLink(store: s, files: files)
             store = s
             link = l
-            l.recordStats = Prefs.bool(Prefs.recordStats, true)
             l.credentials = { [weak self] id in
                 guard let self else { return nil }
                 if self.credentialsRefused.contains(id) { return nil }
@@ -130,6 +138,7 @@ final class AppModel: ObservableObject {
         if connError == nil, config != nil { await runAutomation() }
         followExitIP()
         await runSmartSelect()
+        runLatencyIfDue()
         await recordTraffic()
         await autoInstallIfNeeded()
     }

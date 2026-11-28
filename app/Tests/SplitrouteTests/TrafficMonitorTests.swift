@@ -66,18 +66,11 @@ final class SpeedChartScaleTests: XCTestCase {
         for peak in [3e3, 2e5, 7.7e6, 9.9e8] { XCTAssertGreaterThanOrEqual(TrafficMonitor.niceTop(peak), peak * 1.15) }
     }
 
-    func testSmoothingTurnsANeedleIntoARoundedHill() {
-        func s(_ t: Double, _ down: Double) -> TrafficMonitor.Sample { .init(time: Date(timeIntervalSince1970: t), down: down, up: 0) }
-        let raw = (0..<21).map { s(Double($0), $0 == 10 ? 160 : 0) }
-        let out = TrafficMonitor.smoothed(raw).map(\.down)
-        XCTAssertEqual(out.count, raw.count)
-        XCTAssertEqual(TrafficMonitor.smoothed(raw).map(\.time), raw.map(\.time))
-        XCTAssertLessThan(out[10], 40, "the needle is a fraction of its height")
-        XCTAssertGreaterThan(out[6], 0, "and it spreads four seconds either side")
-        for i in 1..<10 { XCTAssertLessThanOrEqual(out[i - 1], out[i] + 1e-9, "rising to the middle") }
-        for i in 10..<20 { XCTAssertGreaterThanOrEqual(out[i], out[i + 1] - 1e-9, "falling after it") }
-        XCTAssertEqual(out[6], out[14], accuracy: 1e-9, "symmetric")
-        XCTAssertEqual(out.reduce(0, +), 160, accuracy: 0.5, "the same traffic, spread out")
-        XCTAssertEqual(TrafficMonitor.smoothed([s(0, 5), s(1, 9)]).map(\.down), [5, 9], "too few samples to smooth")
+    func testASpeedSplitsIntoItsFigureAndUnit() {
+        XCTAssertEqual(speedParts(1_250, unit: .mbps).value, "10.0")
+        XCTAssertEqual(speedParts(1_250, unit: .mbps).unit, "Kbps")
+        XCTAssertEqual(speedParts(0, unit: .mbps).unit, "bps")
+        XCTAssertTrue(speedParts(1_500_000, unit: .mbs).unit.hasSuffix("/s"))
+        XCTAssertFalse(speedParts(1_500_000, unit: .mbs).value.contains(" "))
     }
 }

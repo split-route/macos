@@ -1,6 +1,6 @@
 import Foundation
 
-// Statistics: the service logs what the engine carries by time (`trafficlog.go`, in memory); while "Record statistics" is on the app
+// Statistics: the service logs what the engine carries by time (`trafficlog.go`, in memory); the app
 // asks on every poll for the buckets after the last one it has stored and keeps them in the database. A period the app was closed
 // arrives as the buckets it was. A bucket still filling is sent again and merged (each field takes the higher), so asking twice
 // never counts twice. A service restart empties the service's log: what the app hadn't pulled is lost.
@@ -12,7 +12,7 @@ extension AppModel {
     func recordTraffic() async {
         let day = Int(Date().timeIntervalSince1970 / 86400)
         if statsPrunedDay != day { statsPrunedDay = day; pruneStats() } // once at launch, then daily
-        guard Prefs.bool(Prefs.recordStats, true), connError == nil, let store, !serviceOutdated else { return }
+        guard connError == nil, let store, !serviceOutdated else { return }
         // From the newest stored bucket (it may have been filling), and never from before a reset.
         let cutoff = UserDefaults.standard.integer(forKey: Self.fromKey)
         let from = max((try? store.lastTrafficBucket()) ?? 0, cutoff)
@@ -21,14 +21,6 @@ extension AppModel {
             try? store.mergeTraffic(TrafficBucket(bucket: b.bucket, directDown: b.directDown, directUp: b.directUp, proxyDown: b.proxyDown,
                                                   proxyUp: b.proxyUp, peakDown: b.peakDown, peakUp: b.peakUp))
         }
-    }
-
-    /// Turns recording on or off. The service attaches its counter as the engine starts, so turning it on while connected
-    /// restarts the connection once; off, the counter stays idle.
-    func setRecordStats(_ on: Bool) async {
-        UserDefaults.standard.set(on, forKey: Prefs.recordStats)
-        link?.recordStats = on
-        await edit("recordStats") { }
     }
 
     /// Deletes the recorded statistics.
@@ -47,5 +39,16 @@ extension AppModel {
     /// When the VPN switch was turned on, from the service (it survives a restart of the engine and of this app).
     var connectedSince: Date? {
         service?.connectedSince.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+    }
+
+    /// Home's latency test runs by itself when a connection comes up or the server changes, and every 10 minutes while it stays up
+    /// (window open or not: 10 requests each time). Not while the Servers test or Smart Select's check is running.
+    /// `now`: the Run button; the 10 minutes then count from it.
+    func runLatencyIfDue(now: Bool = false) {
+        guard health == .active, let t = selectedTunnel, let since = connectedSince, !testing, !smartChecking else { return }
+        let name = t.name
+        latency.runIfDue(coreID: t.coreID, server: name, openVPN: t.protocolName == "openvpn", connectedSince: since, force: now) { [weak self] in
+            self?.health == .active && self?.selectedTunnel?.name == name
+        }
     }
 }

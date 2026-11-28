@@ -15,8 +15,8 @@ final class ServiceLink {
     var loadAll = false
     /// Set while the Mac sleeps with "Disconnect on sleep": the snapshot says the VPN is off, the saved switch isn't touched.
     var suspended = false
-    /// Whether the engine should count the bytes it carries (Settings: Record statistics); off: no tracker is attached.
-    var recordStats = false
+    /// Whether the engine counts the bytes it carries. Always on (there is no setting): the engine counts what it carries for Statistics and Home.
+    var recordStats = true
     private(set) var bootID: String?
     private(set) var dirty = true
     private var retry = Set<String>()

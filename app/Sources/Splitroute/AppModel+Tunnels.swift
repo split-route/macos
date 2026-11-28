@@ -217,6 +217,22 @@ extension AppModel {
     /// What the service answers a request through the engine while the engine is off (Go: the connection is off).
     static let vpnOffMessage = "The VPN is off"
 
+    /// How servers are tested (Settings > Advanced): the method, the timeout in seconds and the address.
+    struct TestOptions: Sendable {
+        var method: TestMethod
+        var timeout: Int
+        var url: String
+        /// A preset address goes to an OpenVPN tunnel as none: the service then uses an IP address, because a name would be
+        /// looked up through the selected tunnel.
+        func address(openVPN: Bool) -> String? { openVPN && Prefs.testURLPresets.contains { $0.url == url } ? nil : url }
+    }
+
+    nonisolated static var testOptions: TestOptions {
+        TestOptions(method: TestMethod(rawValue: UserDefaults.standard.string(forKey: Prefs.testMethod) ?? "") ?? .connect,
+                    timeout: min(max(Prefs.int(Prefs.testTimeout, 5), Prefs.timeoutRange.lowerBound), Prefs.timeoutRange.upperBound),
+                    url: Prefs.validTestURL(UserDefaults.standard.string(forKey: Prefs.testURL) ?? "") ?? Prefs.defaultTestURL)
+    }
+
     /// Measures every server, one server (`one`), or the servers of one subscription (`group`).
     func testConnectivity(only one: Tunnel? = nil, group: String? = nil) async {
         guard !testing else { return }
@@ -232,10 +248,7 @@ extension AppModel {
         testing = true
         defer { testing = false }
         if one == nil && group == nil { testResults = [:] } else { for t in all { testResults[t.name] = nil } } // a part: the others keep their numbers
-        let method = TestMethod(rawValue: UserDefaults.standard.string(forKey: Prefs.testMethod) ?? "") ?? .connect
-        let timeout = min(max(Prefs.int(Prefs.testTimeout, 5), Prefs.timeoutRange.lowerBound), Prefs.timeoutRange.upperBound)
-        let url = Prefs.validTestURL(UserDefaults.standard.string(forKey: Prefs.testURL) ?? "") ?? Prefs.defaultTestURL
-        let presets = Prefs.testURLPresets.map(\.url)
+        let (method, timeout) = (Self.testOptions.method, Self.testOptions.timeout)
         let isOpenVPN = Dictionary(uniqueKeysWithValues: all.map { ($0.coreID, $0.isOpenVPN) })
         let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.coreID, $0.name) })
         // TCP and ping time the server itself, outside the tunnel: no engine, no sessions, nothing to switch on.
@@ -265,7 +278,7 @@ extension AppModel {
         // an IP address, because a name would be looked up through the selected tunnel.
         var ids = all.map(\.coreID).makeIterator()
         let measure: @Sendable (String) async -> (String, WireTest?, Error?) = { id in
-            let address = (isOpenVPN[id] == true && presets.contains(url)) ? nil : url
+            let address = Self.testOptions.address(openVPN: isOpenVPN[id] == true)
             do { return (id, try await ServiceClient.test([id], method: method.rawValue, url: address, timeout: timeout)[id], nil) } catch { return (id, nil, error) }
         }
         await withTaskGroup(of: (String, WireTest?, Error?).self) { group in

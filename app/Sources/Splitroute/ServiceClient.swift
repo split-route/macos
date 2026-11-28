@@ -271,13 +271,26 @@ struct WireSpeed: Decodable, Equatable {
 struct WireTraffic: Decodable, Equatable {
     var buckets: [WireBucket]
     var speeds: [WireSpeed]
+    /// The current connection's totals (API rev 20); nil while disconnected or before its first sample.
+    var session: WireSession?
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         buckets = try c.decodeIfPresent([WireBucket].self, forKey: .buckets) ?? []
         speeds = try c.decodeIfPresent([WireSpeed].self, forKey: .speeds) ?? []
+        session = try c.decodeIfPresent(WireSession.self, forKey: .session)
     }
-    enum CodingKeys: String, CodingKey { case buckets, speeds }
+    enum CodingKeys: String, CodingKey { case buckets, speeds, session }
+}
+
+/// What the engine carried since the VPN switch went on (Go: api.TrafficSession): `since` is `Status.connected_since`.
+struct WireSession: Decodable, Equatable, Sendable {
+    var since: Int
+    var down: Int
+    var up: Int
+    var peakDown: Int
+    var peakUp: Int
+    enum CodingKeys: String, CodingKey { case since, down, up, peakDown = "peak_down", peakUp = "peak_up" }
 }
 
 enum ServiceError: LocalizedError, Equatable {
@@ -300,7 +313,7 @@ enum ServiceError: LocalizedError, Equatable {
 /// Client for the service's control socket: one JSON request, one JSON response per connection.
 enum ServiceClient {
     /// The service revision this app needs (Go: api.APIRevision).
-    static let requiredAPIRev = 19
+    static let requiredAPIRev = 20
 
     #if DEBUG
     /// Debug builds: SPLITROUTE_SOCKET points the app at a fake service.
@@ -384,8 +397,9 @@ enum ServiceClient {
     }
 
     /// The engine's per-second speeds after a time (milliseconds since 1970), or nil while recording is off or the service is older.
-    static func speeds(since ms: Int) async throws -> [WireSpeed]? {
-        try await send(Request(cmd: "stats", sinceBucket: Int(Date().timeIntervalSince1970 / 300), sinceSpeed: ms)).traffic?.speeds
+    /// The per-second speeds after `ms` and the session's totals; nil while the service isn't counting.
+    static func speeds(since ms: Int) async throws -> WireTraffic? {
+        try await send(Request(cmd: "stats", sinceBucket: Int(Date().timeIntervalSince1970 / 300), sinceSpeed: ms)).traffic
     }
 
     /// Whether the engine can run a rule built from fields; throws the service's message about the first value that is wrong.

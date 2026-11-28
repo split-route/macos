@@ -1,376 +1,710 @@
-import Charts
+import AppKit
 import Design
 import SwiftUI
 
-/// The first page: is the engine on, through which server, what the kill switch and the default route are doing, and
-/// how fast traffic moves. Information only; the Servers page has the switch.
+/// The first page: the connection (a big switch, its state and time, the server, the address the world sees and the default
+/// route), the speed now with this session's totals, the Routing and Smart Select switches, and a latency test of the server.
+/// Nothing on it repeats on its own except Core Animation (`LayerMotion.swift`) and the figures that change once a second or less.
 struct HomePage: View {
-    /// The chart takes what the cards above leave of the window, never less than 190 pt. 420 is those cards, the title and
-    /// the page's margins, a little over, so a window at its default size doesn't scroll.
-    @Environment(\.pageViewportHeight) private var viewport
     @EnvironmentObject private var model: AppModel
-    @ObservedObject var traffic: TrafficMonitor
-    /// Opens another page: the Server and Default Route cards link to theirs.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(Prefs.smartSelect) private var smartWanted = false
+    /// Opens another page.
     let go: (Destination) -> Void
-
-    private var connected: Bool { model.health == .active }
-
-    private var finalText: String {
-        switch model.config?.finalAction ?? .tunnel {
-        case .direct: return "Direct"
-        case .block: return "Block"
-        default: return model.config?.finalTunnel ?? "Active Server"
-        }
-    }
-
-    private var finalDot: Color {
-        switch model.config?.finalAction ?? .tunnel {
-        case .direct: return Palette.success.color
-        case .block: return Palette.danger.color
-        default: return Accent.color
-        }
-    }
-
-
-
-    private var serverText: String {
-        guard let t = model.selectedTunnel else { return "None selected" }
-        return (Flags.prefix(name: t.name, country: t.country).map { $0 + " " } ?? "") + t.name
-    }
-
-    /// The address the world sees through the server, with its country's flag; a dash until it is known.
-    private var ipText: String {
-        guard connected else { return "—" }
-        guard let i = model.exitInfo else { return model.exitLookupFailed ? "Unavailable" : "Looking up…" }
-        return (i.code.map { Flags.emoji(code: $0) + " " } ?? "") + i.ip
-    }
-
-    private var killSwitch: (text: String, dot: Color) {
-        guard model.killSwitchOn else { return ("Off", Palette.inkSecondary.color.opacity(0.5)) }
-        return model.killSwitchArmed ? ("Active", Palette.success.color) : ("Not active", Palette.warning.color)
-    }
+    /// The content's width: side by side from `wideWidth` on, stacked below it (the default window is about 620 pt wide here).
+    @State private var width: CGFloat = 0
+    private var wide: Bool { width >= 860 }
 
     var body: some View {
-        PageScaffold("Home") {
+        PageScaffold("Home", titled: false) {
             EmptyView()
         } content: {
             if !model.ready {
                 ServiceUnavailable()
             } else {
-                VStack(alignment: .leading, spacing: Space.l) {
-                    statusCard
-                    HStack(spacing: Space.m) {
-                        Tile(title: "Routing", value: model.routingOn ? "On" : "Off", symbol: "arrow.triangle.branch", dot: model.routingOn ? Palette.success.color : Palette.inkSecondary.color.opacity(0.5),
-                             isOn: Binding(get: { model.routingOn }, set: { on in if !on && !model.confirmRoutingOff() { return }; Task { await model.setRoutingOn(on) } }), pending: model.pending.contains("routing"), dimmed: !connected, tint: model.routingOn ? Palette.success.color : nil)
-                        Tile(title: "Default Route", value: finalText, symbol: "arrow.triangle.branch", dot: finalDot,
-                             open: { go(.lists) }, dimmed: !connected, tint: finalDot)
-                        Tile(title: "Kill switch", value: killSwitch.text, symbol: "hand.raised", dot: killSwitch.dot,
-                             isOn: Binding(get: { model.killSwitchOn }, set: { on in if !on && !model.confirmKillSwitchOff() { return }; Task { await model.setKillSwitch(on: on) } }), pending: model.pending.contains("killswitch"), dimmed: !connected, tint: model.killSwitchOn ? killSwitch.dot : nil)
-                    }
-                    HStack(spacing: Space.m) {
-                        Tile(title: "Server", value: serverText, symbol: "shield", dot: nil,
-                             open: { go(.tunnels) }, dimmed: !connected, tint: Accent.color)
-                        Tile(title: "IP address", value: ipText, symbol: "globe", dot: nil,
-                             dimmed: !connected, tint: Accent.color)
-                            .help(model.exitInfo.map { $0.country } ?? "")
-                    }
-                    SpeedChart(samples: traffic.samples, live: connected, height: max(190, viewport - 420))
+                VStack(alignment: .leading, spacing: 20) {
+                    hero
+                    lower
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             }
         }
     }
 
-    /// Under the title: why, not the title again.
+    // MARK: State
+
+    enum Phase: Equatable { case off, connecting, on, failed }
+
+    private var phase: Phase {
+        if model.pending.contains("vpn") && !model.vpnOn { return .connecting }
+        guard model.vpnOn else { return model.error("vpn") != nil ? .failed : .off }
+        if model.error("vpn") != nil { return .failed }
+        switch model.health {
+        case .active: return .on
+        case .problem, .notRunning: return .failed
+        case .idle:
+            switch model.selectedTunnel?.state {
+            case .failed?, .needsAuth?: return .failed
+            default: return .connecting
+            }
+        }
+    }
+
+    private var serverName: String { model.selectedTunnel?.name ?? "the server" }
+
+    private var title: String {
+        switch phase {
+        case .on: return "Connected"
+        case .connecting: return "Connecting…"
+        case .off: return "Not connected"
+        case .failed: return "Not connected"
+        }
+    }
+
     private var subtitle: String {
-        if model.connError != nil { return model.summary }
-        if model.vpnOn { return model.sidebarStatus }
-        return model.selectedTunnel.map { "Will connect through \($0.name)" } ?? "Select a server first"
-    }
-
-    private var vpnBinding: Binding<Bool> {
-        Binding(get: { model.vpnOn }, set: { on in
-            if !on && !model.confirmDisconnect() { return }
-            Task {
-                await model.setVPN(on)
-                // The selected server needs a password: the sheet for it is on the Servers page.
-                if on, let t = model.selectedTunnel, t.state == .needsAuth, model.needsCredentialPrompt(t) { go(.tunnels) }
-            }
-        })
-    }
-
-    private var statusCard: some View {
-        Panel {
-            HStack(spacing: Space.l) {
-                Image(systemName: connected ? "checkmark.shield.fill" : "shield.slash")
-                    .font(.system(size: 34))
-                    .foregroundStyle(connected ? Accent.color : Palette.inkSecondary.color)
-                    .contentTransition(.symbolEffect(.replace))
-                    .animation(.easeOut(duration: 0.25), value: connected)
-                    .frame(width: 52)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(connected ? "Connected" : "Disconnected").font(TypeScale.title).foregroundStyle(Palette.ink.color)
-                        .contentTransition(.opacity).animation(.easeOut(duration: 0.2), value: connected)
-                    ConnectionLine(fallback: subtitle).font(TypeScale.body)
-                        .foregroundStyle(Palette.inkSecondary.color).lineLimit(2)
-                }
-                Spacer()
-                PendingToggle("Connection", isOn: vpnBinding, pending: model.pending.contains("vpn"))
-                    .disabled(model.tunnels.isEmpty)
-            }
-            .padding(.horizontal, Space.l).padding(.vertical, Space.xl)
-            .tapToToggle(vpnBinding, pending: model.pending.contains("vpn"), enabled: !model.tunnels.isEmpty)
-            .background(alignment: .top) {
-                // The same wash the cards below have: the accent while connected, nothing while not.
-                LinearGradient(colors: [Accent.color.opacity(connected ? 0.20 : 0), .clear], startPoint: .top, endPoint: .bottom)
-                    .animation(.easeOut(duration: 0.25), value: connected)
-            }
-            if let e = model.status?.error { NoteLine(.error, e).padding([.horizontal, .bottom], Space.l) } // the engine's own problem
-            if let e = model.error("vpn") { NoteLine(.error, e).padding([.horizontal, .bottom], Space.l) }
+        switch phase {
+        case .on: return "Secured"
+        case .connecting: return "Reaching \(serverName)"
+        case .off: return model.tunnels.isEmpty ? "Add a server first" : "Traffic is not protected"
+        case .failed: return model.error("vpn") ?? model.status?.error ?? model.summary
         }
     }
-}
 
-/// One figure on the dashboard.
-private struct Tile: View {
-    let title: String
-    let value: String
-    let symbol: String
-    let dot: Color?
-    var tone: Color = Palette.inkSecondary.color
-    /// A card that opens a page when clicked.
-    var open: (() -> Void)?
-    /// A card with a switch.
-    var isOn: Binding<Bool>?
-    /// The switch's change is being applied: it shows a spinner.
-    var pending = false
-    /// Not connected: the card stays but is faded and does nothing (no link, no switch), so it's clear to connect first.
-    var dimmed = false
-    /// A faint wash of this colour at the card's top, so a card's state reads before its words do.
-    var tint: Color?
+    private var pill: (text: String, tone: Tone) {
+        switch phase {
+        case .on: return ("Protected", Palette.success)
+        case .connecting: return ("Establishing connection", Accent.tone)
+        case .off: return ("Unprotected", Palette.warning)
+        case .failed: return (model.selectedTunnel?.state == .needsAuth ? "Needs sign-in" : "Connection failed", Palette.danger)
+        }
+    }
 
-    var body: some View {
-        // Dimmed: no button at all, so the only fading is ours. A disabled button or switch fades itself on top of it,
-        // and the cards would not match.
-        if let open, !dimmed {
-            Button(action: open) { card }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens the page")
+    /// The big button: on (or on its way) it disconnects, after the usual question; off it connects. A server that needs a
+    /// password opens the Servers page, where its sheet is.
+    private func power() {
+        if model.vpnOn {
+            guard model.confirmDisconnect() else { return }
+            Task { await model.setVPN(false) }
         } else {
-            card
+            Task {
+                await model.setVPN(true)
+                if let t = model.selectedTunnel, t.state == .needsAuth, model.needsCredentialPrompt(t) { go(.tunnels) }
+            }
         }
     }
 
-    private var card: some View {
-        HStack(alignment: .center, spacing: Space.s) {
-            VStack(alignment: .leading, spacing: Space.s) {
-                HStack(spacing: 6) {
-                    Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(tone)
-                    Text(title).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
-                }
-                HStack(spacing: 8) {
-                    if let dot { Circle().fill(dot).frame(width: 8, height: 8) }
-                    Text(value).font(TypeScale.heading).foregroundStyle(Palette.ink.color).lineLimit(1).monospacedDigit()
+    private func retry() {
+        if let t = model.selectedTunnel, t.state == .needsAuth { go(.tunnels); return }
+        Task { await model.setVPN(true) } // on again lets the failed server try again
+    }
+
+    // MARK: Connection card
+
+    private var hero: some View {
+        let on = phase == .on
+        // Side by side at every window size (the smallest leaves about 550 pt); a narrow window gets a smaller button and title.
+        return HStack(alignment: .center, spacing: wide ? 28 : 12) {
+            status.frame(maxWidth: .infinity, alignment: .leading)
+            // The box gets its width first (on a narrow window just enough for an address and the copy icon); the title shrinks to fit.
+            details.frame(minWidth: wide ? 300 : 258, maxWidth: wide ? 380 : 258).layoutPriority(1)
+        }
+        .padding(wide ? 26 : 16)
+        .background {
+            RoundedRectangle(cornerRadius: Radius.hero, style: .continuous).fill(Glass.fill)
+            RoundedRectangle(cornerRadius: Radius.hero, style: .continuous).fill(Palette.success.color.opacity(on ? 0.07 : 0))
+        }
+        .overlay(RoundedRectangle(cornerRadius: Radius.hero, style: .continuous).stroke(on ? Palette.success.color.opacity(0.3) : Glass.stroke, lineWidth: 1))
+        .animation(.easeOut(duration: 0.4), value: on)
+    }
+
+    private var status: some View {
+        HStack(spacing: wide ? 26 : 12) {
+            PowerButton(phase: phase, motion: !reduceMotion, size: wide ? 116 : 84, action: power)
+                .disabled(model.tunnels.isEmpty || (model.pending.contains("vpn") && !model.vpnOn))
+            VStack(alignment: .leading, spacing: 10) {
+                StatusPill(text: pill.text, tone: pill.tone, blink: phase == .connecting && !reduceMotion)
+                Text(title).font(.custom(Fonts.family, size: wide ? 38 : 30).weight(.bold)).tracking(-1).foregroundStyle(Palette.ink.color)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                    .contentTransition(.opacity).animation(.easeOut(duration: 0.2), value: title)
+                HStack(spacing: wide ? 10 : 6) {
+                    Image(systemName: "clock").font(.system(size: 14)).foregroundStyle(Palette.inkSecondary.color)
+                    SessionClock(since: phase == .on ? model.connectedSince : nil, ticking: model.settingsVisible).fixedSize()
+                    Text("·").foregroundStyle(Palette.inkSecondary.color)
+                    Text(subtitle).font(.custom(Fonts.family, size: 14)).foregroundStyle(Palette.inkSecondary.color).lineLimit(phase == .failed ? 2 : 1)
+                    if phase == .failed {
+                        Button("Retry", action: retry).buttonStyle(.plain).font(.custom(Fonts.family, size: 14).weight(.semibold))
+                            .foregroundStyle(Accent.color)
+                    }
                 }
             }
-            Spacer(minLength: 0)
-            if let isOn {
-                PendingToggle(title, isOn: isOn, pending: pending)
-                    .allowsHitTesting(!dimmed).focusable(!dimmed)
+        }
+    }
+
+    private var details: some View {
+        VStack(spacing: 0) {
+            DetailRow(label: "Server", value: model.selectedTunnel?.name ?? "None selected", mono: false,
+                      badge: model.selectedTunnel.flatMap { Flags.prefix(name: $0.name, country: $0.country) }, tone: Palette.success) {
+                Button { go(.tunnels) } label: {
+                    HStack(spacing: 3) { Text("Change"); Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)) }
+                        .font(.custom(Fonts.family, size: 13).weight(.medium)).foregroundStyle(Accent.color)
+                        .padding(.horizontal, 10).padding(.vertical, 8).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Hairline()
+            DetailRow(label: "Exit IP address", value: ipText, mono: phase == .on && model.exitInfo != nil,
+                      badge: phase == .on ? model.exitInfo?.code.map(Flags.emoji(code:)) : nil, tone: Accent.tone) {
+                if phase == .on, let ip = model.exitInfo?.ip { CopyButton(text: ip, iconOnly: !wide) }
+            }
+            .help(phase == .on ? model.exitInfo?.country ?? "" : "")
+            Hairline()
+            DetailRow(label: "Default route", value: finalText, mono: false, symbol: "arrow.triangle.branch", tone: Palette.violet) {
+                if wide { Text("Unmatched traffic").font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color).lineLimit(1) }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Space.l)
-        .background(Glass.fill)
-        .background(alignment: .top) {
-            if let tint { LinearGradient(colors: [tint.opacity(0.16), .clear], startPoint: .top, endPoint: .center) }
+        .background(Glass.inset, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Glass.divider, lineWidth: 1))
+    }
+
+    private var ipText: String {
+        guard phase == .on else { return "—" }
+        guard let i = model.exitInfo else { return model.exitLookupFailed ? "Unavailable" : "Looking up…" }
+        return i.ip
+    }
+
+    private var finalText: String {
+        switch model.config?.finalAction ?? .tunnel {
+        case .direct: return "Direct"
+        case .block: return "Block"
+        default: return model.config?.finalTunnel ?? "Active server"
         }
-        .clipShape(RoundedRectangle(cornerRadius: Radius.panel))
-        .overlay(RoundedRectangle(cornerRadius: Radius.panel).stroke(Glass.stroke, lineWidth: 1))
-        .opacity(dimmed ? 0.45 : 1)
-        .animation(.easeOut(duration: 0.25), value: dimmed)
-        .contentShape(RoundedRectangle(cornerRadius: Radius.panel))
-        .tapToToggle(isOn, pending: pending, enabled: !dimmed) // the whole card is the switch
-        .accessibilityElement(children: isOn == nil ? .combine : .contain)
+    }
+
+    // MARK: Lower half
+
+    private var lower: some View {
+        Group {
+            if wide {
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(spacing: 20) { SpeedCards(traffic: model.traffic, live: phase == .on); switches(stretch: true) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    LatencyCard(test: model.latency, connected: phase == .on, compact: false).frame(width: 300)
+                }
+                .fixedSize(horizontal: false, vertical: true) // the latency card is as tall as the column beside it
+            } else {
+                VStack(spacing: 20) {
+                    SpeedCards(traffic: model.traffic, live: phase == .on)
+                    switches(stretch: false)
+                    LatencyCard(test: model.latency, connected: phase == .on, compact: true)
+                }
+            }
+        }
+    }
+
+    /// `stretch`: the row takes the height left beside the latency card; else both tiles are as tall as the taller one.
+    private func switches(stretch: Bool) -> some View {
+        let routing = Binding(get: { model.routingOn }, set: { on in if !on && !model.confirmRoutingOff() { return }; Task { await model.setRoutingOn(on) } })
+        // The same switch as on the Servers page: shown on only while connected; turning it on with the connection off connects.
+        let smart = Binding(get: { smartWanted && model.vpnOn }, set: { on in Task { await model.setSmartSelect(on) } })
+        return HStack(spacing: 20) {
+            SwitchTile(title: "Routing", symbol: "arrow.triangle.branch", tone: Palette.violet, isOn: routing, pending: model.pending.contains("routing"))
+            SwitchTile(title: "Smart Select", symbol: "bolt", tone: Palette.coral, isOn: smart, pending: model.smartChecking && smartWanted,
+                       enabled: !model.tunnels.isEmpty)
+                .help(model.smartNote ?? "Keeps the fastest server active")
+        }
+        .fixedSize(horizontal: false, vertical: !stretch)
     }
 }
 
-/// The last minute of speed: download in green, upload in orange, a dashed grid, the scale's top at the right.
-private struct SpeedChart: View {
-    let samples: [TrafficMonitor.Sample]
-    /// Connected: the lines are drawn. Not: the chart stays, faded and empty.
-    let live: Bool
-    let height: CGFloat
+// MARK: Pieces
 
-    /// The top of the scale: the biggest speed seen plus a margin, rounded up to a round number.
-    private var top: Double { TrafficMonitor.niceTop(samples.map { max($0.down, $0.up) }.max() ?? 0) }
-
-    /// How far below zero the chart goes: a third of the way up, in the units of `level`, is a quarter of its height of room.
-    private static let floor = -1.0 / 3
-
-    /// A speed as its height on the chart, from 0 to 1: the square root of its share of the top, so a quiet line keeps room above
-    /// the baseline beside a big peak.
-    private func level(_ speed: Double) -> Double { (min(max(speed / top, 0), 1)).squareRoot() }
-
-    /// What is drawn: the samples smoothed, so a one-second spike is a hill.
-    private var drawn: [TrafficMonitor.Sample] { TrafficMonitor.smoothed(samples) }
-
-    /// A point of the chart: the height of each line there.
-    private struct Level: Identifiable {
-        let time: Date
-        let down: Double
-        let up: Double
-        var id: Date { time }
+private extension View {
+    /// A Home card: glass with an edge, rounder than a settings panel.
+    func homeCard() -> some View {
+        background(Glass.fill, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(Glass.stroke, lineWidth: 1))
     }
+}
 
-    /// The heights to draw. A line that begins inside the chart (the connection, or the window, is new) starts at the bottom three
-    /// seconds before its first sample and rises smoothly to the baseline, instead of beginning in mid-air.
-    private var plotted: [Level] {
-        var out = drawn.map { Level(time: $0.time, down: level($0.down), up: level($0.up)) }
-        if let first = drawn.first, first.time.timeIntervalSince(start) > 2 {
-            out.insert(Level(time: first.time.addingTimeInterval(-3), down: Self.floor, up: Self.floor), at: 0)
-        }
-        return out
+/// A rounded square holding an icon, tinted with its color.
+private struct IconTile: View {
+    let symbol: String
+    let tone: Tone
+    var size: CGFloat = 32
+    var body: some View {
+        Image(systemName: symbol).font(.system(size: size * 0.5, weight: .semibold)).foregroundStyle(tone.color)
+            .frame(width: size, height: size)
+            .background(tone.color.opacity(0.14), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+            .accessibilityHidden(true)
     }
+}
 
-    /// Where a time is across the chart's width at `now`: the window is the minute ending `lag` ago.
-    private static func x(_ t: Date, now: Date, width: CGFloat) -> CGFloat {
-        let end = now.addingTimeInterval(-lag)
-        return width * CGFloat(1 - end.timeIntervalSince(t) / Double(TrafficMonitor.window))
-    }
-
-    /// The heights eased so far, by sample time: each moves toward its target at its own pace and a new point starts at its target.
-    private final class Easer {
-        var cur: [Date: (down: Double, up: Double)] = [:]
-        var last: Date?
-    }
-    @State private var easer = Easer()
-
-    private func drawChart(_ ctx: inout GraphicsContext, _ size: CGSize, now: Date) {
-        func y(_ v: Double) -> CGFloat { size.height * CGFloat(1 - (v - Self.floor) / (1 - Self.floor)) }
-        // The grid: zero is solid; above it, evenly spaced on the square-root scale, a ninth and four ninths of the top, and the top.
-        for v in [0, 1.0 / 3, 2.0 / 3, 1.0] {
-            var line = Path(); line.move(to: CGPoint(x: 0, y: y(v))); line.addLine(to: CGPoint(x: size.width, y: y(v)))
-            ctx.stroke(line, with: .color(Glass.divider), style: StrokeStyle(lineWidth: 1, dash: v == 0 ? [] : [4, 4]))
-        }
-        let plotted = plotted // once a frame: it smooths every sample
-        guard live, !plotted.isEmpty else { easer.cur = [:]; easer.last = nil; return }
-        let k = easer.last.map { 1 - exp(-now.timeIntervalSince($0) / 0.25) } ?? 1
-        easer.last = now
-        var next: [Date: (down: Double, up: Double)] = [:]
-        let pts = plotted.map { t -> (t: Date, down: Double, up: Double) in
-            let c = easer.cur[t.time] ?? (t.down, t.up)
-            let v = (down: c.down + (t.down - c.down) * k, up: c.up + (t.up - c.up) * k)
-            next[t.time] = v
-            return (t.time, v.down, v.up)
-        }
-        easer.cur = next
-        for download in [true, false] {
-            let color = download ? Palette.success.color : Palette.warning.color
-            let top = download ? 0.42 : 0.32, bottom = download ? 0.03 : 0.02
-            let points = pts.map { CGPoint(x: Self.x($0.t, now: now, width: size.width), y: y(download ? $0.down : $0.up)) }
-            let line = Self.curve(points)
-            var area = line
-            if let f = points.first, let l = points.last {
-                area.addLine(to: CGPoint(x: l.x, y: size.height)); area.addLine(to: CGPoint(x: f.x, y: size.height)); area.closeSubpath()
-            }
-            ctx.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(top), color.opacity(bottom)]),
-                                                 startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: size.height)))
-            ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-        }
-    }
-
-    /// A Catmull-Rom curve through the points (each segment a cubic Bezier with the neighbors' slope), the shape Charts drew.
-    private static func curve(_ p: [CGPoint]) -> Path {
-        var path = Path()
-        guard let first = p.first else { return path }
-        path.move(to: first)
-        for i in 0..<max(p.count - 1, 0) {
-            let p0 = p[max(i - 1, 0)], p1 = p[i], p2 = p[i + 1], p3 = p[min(i + 2, p.count - 1)]
-            path.addCurve(to: p2,
-                          control1: CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6),
-                          control2: CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6))
-        }
-        return path
-    }
-
-    /// How far behind the clock the right edge runs: more than a sample's spacing plus jitter, so the newest sample is already there.
-    private static let lag: TimeInterval = 2.5
-
-    private var start: Date { (samples.last?.time ?? Date()).addingTimeInterval(-Double(TrafficMonitor.window)) }
-
-    /// The time under the pointer (the chart's own selection), and the sample nearest to it.
-    @State private var pointer: Date?
-    private var hovered: TrafficMonitor.Sample? {
-        guard live, let pointer else { return nil }
-        return samples.min { abs($0.time.timeIntervalSince(pointer)) < abs($1.time.timeIntervalSince(pointer)) }
-    }
-    /// What the legend shows: the sample under the pointer, else the average of the last 3 seconds, which changes only
-    /// every 3 seconds. Each change rolls the digits (`numericText`), which blurs every glyph on the CPU for each frame of
-    /// the roll: once a second that was about a third of the page's CPU.
-    private var shown: TrafficMonitor.Sample? { hovered ?? TrafficMonitor.stepped(samples) }
+/// The round switch of the connection, with a pulse while connected and a spinner while connecting (both Core Animation).
+private struct PowerButton: View {
+    let phase: HomePage.Phase
+    let motion: Bool
+    /// The whole control, ring included; the button is 100/116 of it.
+    var size: CGFloat = 116
+    let action: () -> Void
 
     var body: some View {
-        Panel {
-            VStack(alignment: .leading, spacing: Space.m) {
-                // Drawn by hand, not with Charts: Charts animates (and so stops and starts) whenever its data changes, and the slide must
-                // never pause. Every frame the window's edges follow the clock, so the whole chart moves left steadily, and each point's
-                // height eases toward its new value on its own clock. The right edge runs `lag` behind, so the newest sample is already there.
-                // 30 frames a second, not the display's 120: the slide is about a third of a point a frame, so more frames look the same
-                // and only cost CPU (each frame is a SwiftUI update of the window on the main thread).
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !live)) { timeline in
-                    ZStack {
-                        Canvas { ctx, size in drawChart(&ctx, size, now: timeline.date) }
-                        GeometryReader { geo in
-                            if let h = hovered, live {
-                                let x = Self.x(h.time, now: timeline.date, width: geo.size.width)
-                                Rectangle().fill(Palette.inkSecondary.color.opacity(0.45)).frame(width: 1, height: geo.size.height)
-                                    .position(x: x, y: geo.size.height / 2).allowsHitTesting(false)
-                            }
-                            Color.clear.contentShape(Rectangle())
-                                .onContinuousHover { phase in
-                                    switch phase {
-                                    case .active(let at):
-                                        let edge = Date().addingTimeInterval(-Self.lag)
-                                        pointer = edge.addingTimeInterval(-Double(TrafficMonitor.window) * (1 - Double(at.x / max(geo.size.width, 1))))
-                                    case .ended: pointer = nil
-                                    }
-                                }
+        ZStack {
+            if phase == .on && motion { LayerRing(kind: .pulse, tone: Palette.success).allowsHitTesting(false) }
+            if phase == .connecting { LayerRing(kind: .spin, tone: Accent.tone).padding(-4).allowsHitTesting(false) }
+            Button(action: action) {
+                Image(systemName: "power").font(.system(size: size * 0.31, weight: .semibold))
+                    .foregroundStyle(icon)
+                    .frame(width: size * 100 / 116, height: size * 100 / 116)
+                    .background(Circle().fill(fill))
+                    .overlay(Circle().stroke(border, lineWidth: 1))
+                    .shadow(color: Palette.success.color.opacity(phase == .on ? 0.28 : 0), radius: 15, y: 10)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(phase == .off || phase == .failed ? "Connect" : "Disconnect")
+        }
+        .frame(width: size, height: size)
+        .animation(.easeOut(duration: 0.3), value: phase)
+    }
+
+    private var fill: Color {
+        switch phase {
+        case .on: return Palette.success.color
+        case .connecting: return Accent.color.opacity(0.15)
+        case .off, .failed: return Glass.control
+        }
+    }
+    private var icon: Color {
+        switch phase {
+        case .on: return Palette.onSuccess.color
+        case .connecting: return Accent.color
+        case .off, .failed: return Palette.inkSecondary.color
+        }
+    }
+    private var border: Color {
+        switch phase {
+        case .on: return .clear
+        case .connecting: return Accent.color.opacity(0.35)
+        case .off, .failed: return Glass.stroke
+        }
+    }
+}
+
+private struct StatusPill: View {
+    let text: String
+    let tone: Tone
+    let blink: Bool
+    var body: some View {
+        HStack(spacing: 7) {
+            if blink { LayerBlink(content: .dot(diameter: 7), tone: tone).frame(width: 7, height: 7) }
+            else { Circle().fill(tone.color).frame(width: 7, height: 7) }
+            Text(text).font(.custom(Fonts.family, size: 12).weight(.semibold)).foregroundStyle(tone.color)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(tone.color.opacity(0.12), in: Capsule())
+        .animation(.easeOut(duration: 0.2), value: text)
+    }
+}
+
+/// HH:MM:SS since the connection came up, on the connection's own second; 00:00:00 when not connected. It ticks only while the
+/// window is on screen.
+private struct SessionClock: View {
+    let since: Date?
+    let ticking: Bool
+    var body: some View {
+        if let since, ticking {
+            TimelineView(.periodic(from: since, by: 1)) { ctx in text(ctx.date.timeIntervalSince(since)) }
+        } else {
+            text(since.map { Date().timeIntervalSince($0) } ?? 0)
+        }
+    }
+    private func text(_ seconds: TimeInterval) -> some View {
+        let s = max(Int(seconds), 0)
+        return Text(String(format: "%02d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60))
+            .font(.system(size: 15, weight: .semibold, design: .monospaced)).foregroundStyle(Palette.ink.color)
+    }
+}
+
+private struct DetailRow<Trailing: View>: View {
+    let label: String
+    let value: String
+    let mono: Bool
+    var badge: String?
+    var symbol: String?
+    let tone: Tone
+    @ViewBuilder let trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Group {
+                if let symbol {
+                    Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(tone.color)
+                } else {
+                    Text(badge ?? "—").font(.system(size: badge == nil ? 12 : 15)).foregroundStyle(Palette.inkSecondary.color)
+                        .frame(width: 30, height: 24)
+                        .background(tone.color.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+            }
+            .frame(width: 30).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color).lineLimit(1)
+                Text(value).font(mono ? .system(size: 15, weight: .semibold, design: .monospaced) : .custom(Fonts.family, size: 15).weight(.semibold))
+                    .foregroundStyle(Palette.ink.color).lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
+            }
+            Spacer(minLength: Space.s)
+            trailing
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .frame(minHeight: 62)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct CopyButton: View {
+    let text: String
+    var iconOnly = false
+    @State private var copied = false
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            copied = true
+            Task { try? await Task.sleep(nanoseconds: 1_500_000_000); copied = false }
+        } label: {
+            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .labelStyle(AnyLabelStyle(iconOnly))
+                .font(.custom(Fonts.family, size: 12).weight(.medium)).foregroundStyle(Palette.ink.color)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(Glass.control, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(copied ? "Copied" : "Copy IP address")
+    }
+}
+
+/// A label as its title and icon, or its icon alone (a narrow window).
+private struct AnyLabelStyle: LabelStyle {
+    let iconOnly: Bool
+    init(_ iconOnly: Bool) { self.iconOnly = iconOnly }
+    func makeBody(configuration: Configuration) -> some View {
+        if iconOnly { configuration.icon } else { HStack(spacing: 6) { configuration.icon; configuration.title } }
+    }
+}
+
+/// A card with a switch; the whole card is the switch (`tapToToggle`).
+private struct SwitchTile: View {
+    let title: String
+    let symbol: String
+    let tone: Tone
+    let isOn: Binding<Bool>
+    var pending = false
+    var enabled = true
+
+    var body: some View {
+        HStack(spacing: 14) {
+            IconTile(symbol: symbol, tone: tone, size: 38)
+            Text(title).font(.custom(Fonts.family, size: 14).weight(.semibold)).foregroundStyle(Palette.ink.color).lineLimit(1)
+            Spacer(minLength: 0)
+            PendingToggle(title, isOn: isOn, pending: pending).disabled(!enabled)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .homeCard()
+        .contentShape(RoundedRectangle(cornerRadius: Radius.card))
+        .tapToToggle(isOn, pending: pending, enabled: enabled)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+// MARK: Speed
+
+/// Download and upload now, with this connection's totals and peaks. Watches the monitor itself, so a new sample redraws these
+/// cards only. The figures are the average of the last 3 s and change every 3 s (`TrafficMonitor.stepped`). The session comes from
+/// the service, which counts from the moment the switch went on, so a reconnect starts at zero.
+private struct SpeedCards: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var traffic: TrafficMonitor
+    let live: Bool
+
+    /// The service's session, while it is this connection's (`since` is `connected_since`).
+    private var session: WireSession? {
+        guard live, let s = traffic.session, let since = model.connectedSince,
+              abs(Double(s.since) / 1000 - since.timeIntervalSince1970) < 1 else { return nil }
+        return s
+    }
+
+    var body: some View {
+        let now = live ? TrafficMonitor.stepped(traffic.samples) : nil
+        let s = session
+        HStack(spacing: 20) {
+            SpeedCard(title: "Download", symbol: "arrow.down", tone: Palette.success, speed: now?.down ?? 0, total: s.map { Double($0.down) },
+                      peak: s.map { Double($0.peakDown) }, floor: 250_000, live: live) // the meter's scale is never under 2 Mbps
+            SpeedCard(title: "Upload", symbol: "arrow.up", tone: Palette.warning, speed: now?.up ?? 0, total: s.map { Double($0.up) },
+                      peak: s.map { Double($0.peakUp) }, floor: 62_500, live: live) // 500 Kbps
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct SpeedCard: View {
+    let title: String
+    let symbol: String
+    let tone: Tone
+    let speed: Double
+    let total: Double?
+    let peak: Double?
+    let floor: Double
+    let live: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let parts = speedParts(speed)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                IconTile(symbol: symbol, tone: tone)
+                Text(title).font(.custom(Fonts.family, size: 14).weight(.semibold)).foregroundStyle(Palette.ink.color)
+                Spacer()
+                if live && !reduceMotion {
+                    LayerBlink(content: .text("LIVE", size: 11, tracking: 0.7), tone: tone).fixedSize()
+                } else {
+                    Text(live ? "LIVE" : "IDLE").font(.custom(Fonts.family, size: 11).weight(.semibold)).tracking(0.7)
+                        .foregroundStyle(live ? tone.color : Palette.inkSecondary.color)
+                }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // A fade, measured: a numericText roll kept Home at 13-20% CPU (it blurs every glyph on the CPU), a counting number
+                // at about 18% (it lays the whole page out on every frame), a fade at about 3%.
+                Text(parts.value)
+                    .font(.custom(Fonts.family, size: 44).weight(.bold)).tracking(-1).monospacedDigit()
+                    .foregroundStyle(Palette.ink.color).lineLimit(1).minimumScaleFactor(0.6)
+                    .contentTransition(.opacity).animation(.easeOut(duration: 0.3), value: parts.value)
+                Text(parts.unit).font(.custom(Fonts.family, size: 15).weight(.semibold)).foregroundStyle(tone.color)
+            }
+            LevelMeter(fraction: speed / max(peak ?? 0, floor), tone: tone)
+            Hairline()
+            HStack(spacing: 20) {
+                figure("This session", total) { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .decimal) }
+                figure("Peak", peak) { speedText($0) }
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .homeCard()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title) \(live ? speedText(speed) : "idle")")
+    }
+
+    private func figure(_ label: String, _ value: Double?, format: @escaping (Double) -> String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
+            Group {
+                // Plain: they change every second, and an animated figure lays the whole page out on every frame.
+                Text(value.map(format) ?? "—")
+            }
+            .font(.custom(Fonts.family, size: 14).weight(.semibold)).monospacedDigit().foregroundStyle(Palette.ink.color)
+        }
+    }
+}
+
+/// 28 rising bars, lit up to the speed's share of the session's peak (not a chart: no history).
+private struct LevelMeter: View {
+    let fraction: Double
+    let tone: Tone
+    private static let count = 28
+    var body: some View {
+        let lit = Int((min(max(fraction, 0), 1) * Double(Self.count)).rounded())
+        HStack(alignment: .bottom, spacing: 3) {
+            ForEach(0..<Self.count, id: \.self) { i in
+                RoundedRectangle(cornerRadius: 2).fill(i < lit ? tone.color : Glass.control).frame(height: 8 + CGFloat(i) * 0.5)
+            }
+        }
+        .frame(height: 22, alignment: .bottom)
+        .animation(.easeOut(duration: 0.3), value: lit)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: Latency
+
+/// A test of the active server, the way Settings > Advanced says (method, address, timeout): ten probes one after another; the
+/// median, the jitter between them and the share that got no answer.
+private struct LatencyCard: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var test: LatencyTest
+    let connected: Bool
+    /// Stacked page: the gauge beside the figures instead of above them.
+    let compact: Bool
+
+    private var server: Tunnel? { model.selectedTunnel }
+    /// The last result, while it is for the server in use.
+    private var result: LatencyResult? {
+        guard connected, let r = test.result, r.server == server?.name else { return nil }
+        return r
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                IconTile(symbol: "waveform.path.ecg", tone: Accent.tone)
+                Text("Latency").font(.custom(Fonts.family, size: 14).weight(.semibold)).foregroundStyle(Palette.ink.color)
+                Spacer()
+                tested
+            }
+            if compact {
+                HStack(alignment: .center, spacing: 24) {
+                    gauge
+                    VStack(alignment: .leading, spacing: 10) { tiles; runButton }
+                }
+            } else {
+                gauge.frame(maxWidth: .infinity)
+                tiles
+                Spacer(minLength: 0)
+                runButton
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .homeCard()
+        .onChange(of: server?.name) { _, _ in test.cancel() }
+        .onChange(of: connected) { _, on in if !on { test.cancel() } }
+    }
+
+    @ViewBuilder private var tested: some View {
+        Group {
+            if test.running { Text("Running…") }
+            else if let r = result {
+                if model.settingsVisible {
+                    TimelineView(.periodic(from: r.at, by: 30)) { ctx in Text(Self.ago(r.at, now: ctx.date)) }
+                } else {
+                    Text(Self.ago(r.at, now: Date()))
+                }
+            } else { Text(connected ? "Not tested" : "") }
+        }
+        .font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
+    }
+
+    private static func ago(_ at: Date, now: Date) -> String {
+        let s = now.timeIntervalSince(at)
+        if s < 60 { return "Tested just now" }
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .short
+        return "Tested " + f.localizedString(for: at, relativeTo: now)
+    }
+
+    /// What the gauge shows: the newest probe while running, else the result.
+    private var shownMS: Int? { test.running ? test.latest : result?.ms }
+
+    private var gauge: some View {
+        let ms = shownMS
+        let quality = ms.map(LatencyResult.quality)
+        let color: Color = !connected ? Glass.control : test.running ? Accent.color : quality.map(Self.tone)?.color ?? Glass.control
+        return ZStack(alignment: .bottom) {
+            GaugeArc(fraction: 1).stroke(Glass.control, style: StrokeStyle(lineWidth: 12, lineCap: .round))
+            GaugeArc(fraction: connected ? ms.map(LatencyResult.gauge) ?? 0 : 0)
+                .stroke(color, style: StrokeStyle(lineWidth: 12, lineCap: .round))
+                .opacity((connected && ms != nil) ? 1 : 0)
+                .animation(.easeOut(duration: 0.25), value: ms)
+            VStack(spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(connected ? ms.map(String.init) ?? "—" : "—").font(.custom(Fonts.family, size: 44).weight(.bold)).tracking(-1).monospacedDigit()
+                        .foregroundStyle(Palette.ink.color)
+                    Text("ms").font(.custom(Fonts.family, size: 15).weight(.semibold)).foregroundStyle(Palette.inkSecondary.color)
+                }
+                Text(label).font(.custom(Fonts.family, size: 12).weight(.semibold)).foregroundStyle(labelColor).lineLimit(1)
+                    .frame(maxWidth: 200)
+            }
+            .padding(.bottom, 2)
+        }
+        .frame(width: 220, height: 124)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ms.map { "Latency \($0) milliseconds, \(label)" } ?? "Latency: \(label)")
+    }
+
+    private var label: String {
+        if !connected { return "Connect to test" }
+        if test.running { return "Testing…" }
+        guard let r = result else { return "Not tested yet" }
+        if let f = r.failure { return f }
+        return r.ms.map { LatencyResult.quality($0).rawValue } ?? "—"
+    }
+
+    private var labelColor: Color {
+        guard connected, !test.running, let r = result else { return Palette.inkSecondary.color }
+        if r.failure != nil { return Palette.danger.color }
+        return r.ms.map { Self.tone(LatencyResult.quality($0)).color } ?? Palette.inkSecondary.color
+    }
+
+    private static func tone(_ q: LatencyResult.Quality) -> Tone {
+        switch q {
+        case .excellent: return Palette.success
+        case .good: return Accent.tone
+        case .fair: return Palette.warning
+        case .poor: return Palette.danger
+        }
+    }
+
+    private var tiles: some View {
+        HStack(spacing: 10) {
+            tile("Jitter", result?.jitter.map { "\($0) ms" } ?? "—")
+            tile("Loss", result.map { "\(Int(($0.loss * 100).rounded()))%" } ?? "—")
+                .help("The share of the \(LatencyTest.probes) probes that got no answer")
+        }
+    }
+
+    private func tile(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
+            Text(value).font(.custom(Fonts.family, size: 15).weight(.semibold)).monospacedDigit().foregroundStyle(Palette.ink.color)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Glass.header, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var runButton: some View {
+        let busy = test.running || model.testing
+        let enabled = connected && !busy && server != nil
+        return Button(action: run) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
+                Text(test.running ? "Testing… \(Int(((test.progress ?? 0) * 100).rounded()))%" : "Run latency test")
+            }
+            .font(.custom(Fonts.family, size: 14).weight(.semibold))
+            .foregroundStyle(connected ? Color.white : Palette.inkSecondary.color)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .background {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        (connected ? Accent.color.opacity(test.running ? 0.35 : 1) : Glass.control)
+                        if test.running {
+                            Accent.color.frame(width: g.size.width * (test.progress ?? 0)).animation(.linear(duration: 0.2), value: test.progress)
                         }
                     }
                 }
-                .overlay(alignment: .topTrailing) {
-                    Text(speedText(top)).font(TypeScale.secondary).monospacedDigit()
-                        .foregroundStyle(Palette.inkSecondary.color).padding(.trailing, Space.l)
-                        .contentTransition(.numericText()).animation(.easeOut(duration: 0.4), value: top)
-                }
-                .frame(height: height)
-                .accessibilityLabel("Speed over the last minute")
-                .accessibilityValue(live ? "Download \(speedText(samples.last?.down ?? 0)), upload \(speedText(samples.last?.up ?? 0))" : "Not connected")
-                .animation(nil, value: pointer)
-                HStack(spacing: Space.xl) {
-                    legend("arrow.down.circle", live ? speedText(shown?.down ?? 0) : "—", Palette.success.color)
-                    legend("arrow.up.circle", live ? speedText(shown?.up ?? 0) : "—", Palette.warning.color)
-                    Spacer()
-                    Text(hovered.map { Self.clock.string(from: $0.time) } ?? "Last minute").font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
-                }
-                .padding(.horizontal, Space.l)
             }
-            .padding(.vertical, Space.l) // the chart runs edge to edge; the texts keep the card's margin
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .opacity(live ? 1 : 0.45) // the whole panel, like the cards
-        .animation(.easeOut(duration: 0.25), value: live)
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
-    private static let clock: DateFormatter = {
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f
-    }()
+    private func run() { model.runLatencyIfDue(now: true) }
+}
 
-    private func legend(_ symbol: String, _ text: String, _ color: Color) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol).foregroundStyle(color)
-            Text(text).font(TypeScale.bodyStrong).monospacedDigit().foregroundStyle(color)
-                .contentTransition(.numericText()).animation(.easeOut(duration: 0.3), value: text)
-        }
+/// The top half of a circle, from the left end over the top, `fraction` of the way to the right end.
+private struct GaugeArc: Shape {
+    var fraction: Double
+    var animatableData: Double {
+        get { fraction }
+        set { fraction = newValue }
+    }
+    func path(in r: CGRect) -> Path {
+        let radius = min(r.width / 2 - 20, r.height - 34) // 90 in the card's 220 x 124
+        var p = Path()
+        p.addArc(center: CGPoint(x: r.midX, y: r.minY + 22 + radius), radius: radius, startAngle: .degrees(180),
+                 endAngle: .degrees(180 + 180 * fraction), clockwise: false)
+        return p
     }
 }

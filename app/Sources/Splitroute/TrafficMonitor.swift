@@ -3,9 +3,8 @@ import Foundation
 
 /// Download and upload speed through the engine, from the byte counters of its tun interface. Everything the
 /// engine carries goes through the tun (direct lists and all), so this is the Mac's traffic while it is connected.
-/// No service call: the counters are public (getifaddrs). The app reads them once a second while the window is open (on any
-/// page, so the chart is whole when you come back to Home), and on the poll, every few seconds, while it is closed, so the
-/// chart already holds the last minute when the window opens.
+/// The app reads once a second while Home is on screen and not at all otherwise: the service keeps the last two minutes, so the
+/// first read after coming back fills the chart. Each read publishes at most once (every publish redraws the chart).
 @MainActor
 final class TrafficMonitor: ObservableObject {
     struct Sample: Identifiable, Equatable {
@@ -15,25 +14,8 @@ final class TrafficMonitor: ObservableObject {
         var id: Date { time }
     }
 
-    /// The samples smoothed three times with the weights 1-4-6-4-1 over sixteen (about a Gaussian a few seconds wide), so a one-second spike
-    /// is a rounded hill and not a needle. The ends repeat their own value instead of dropping off. Only the drawing uses it: the
-    /// figures shown are the real samples.
-    nonisolated static func smoothed(_ s: [Sample]) -> [Sample] {
-        guard s.count > 2 else { return s }
-        func pass(_ v: [Double]) -> [Double] {
-            let w: [Double] = [1, 4, 6, 4, 1]
-            return v.indices.map { i in
-                var sum = 0.0
-                for (k, weight) in w.enumerated() { sum += weight * v[min(max(i + k - 2, 0), v.count - 1)] }
-                return sum / 16
-            }
-        }
-        let down = pass(pass(pass(s.map(\.down)))), up = pass(pass(pass(s.map(\.up))))
-        return s.indices.map { Sample(time: s[$0].time, down: down[$0], up: up[$0]) }
-    }
-
     /// The average of the `step` samples up to the newest one on a `step`-second boundary, so a figure that shows it changes only every
-    /// `step` seconds (Home's legend: each change rolls its digits, which is costly). ponytail: a sample's time is read to the second, so
+    /// `step` seconds (Home's speed figures: each change rolls their digits, which is costly). ponytail: a sample's time is read to the second, so
     /// timing jitter can skip a boundary now and then and the figure holds for twice as long once.
     nonisolated static func stepped(_ s: [Sample], step: Int = 3) -> Sample? {
         guard let end = s.lastIndex(where: { Int($0.time.timeIntervalSince1970) % step == 0 }) else { return s.last }
@@ -59,6 +41,8 @@ final class TrafficMonitor: ObservableObject {
 
     @Published private(set) var samples: [Sample] = []
     @Published private(set) var running = false
+    /// The current connection's totals, from the service (it resets them when the switch goes on); nil when there is none.
+    @Published private(set) var session: WireSession?
 
     private var timer: Timer?
     private var last: (time: Date, rx: UInt32, tx: UInt32)?
@@ -90,14 +74,21 @@ final class TrafficMonitor: ObservableObject {
             ?? Int(Date().addingTimeInterval(-Double(Self.window + Self.overscan)).timeIntervalSince1970 * 1000)
         Task { @MainActor in
             defer { inFlight = false }
-            if let wire = try? await ServiceClient.speeds(since: since) {
-                running = true
+            if let traffic = try? await ServiceClient.speeds(since: since) {
+                if !running { running = true }
                 last = nil
+                guard timer != nil else { return } // stopped while the read was out: nothing is showing
+                if traffic.session != session { session = traffic.session }
+                let wire = traffic.speeds
+                guard !wire.isEmpty else { return }
+                var next = samples
                 for w in wire {
                     let s = Sample(time: Date(timeIntervalSince1970: TimeInterval(w.t) / 1000), down: Double(w.down), up: Double(w.up))
-                    samples = Self.appended(samples, s, window: TimeInterval(Self.window + Self.overscan))
+                    next = Self.appended(next, s, window: TimeInterval(Self.window + Self.overscan))
                 }
+                samples = next
             } else {
+                if session != nil { session = nil }
                 tunTick()
             }
         }
@@ -108,7 +99,7 @@ final class TrafficMonitor: ObservableObject {
         let now = Date()
         var down = 0.0, up = 0.0
         if let c = Self.counters(address: Self.tunAddress) {
-            running = true
+            if !running { running = true }
             if let l = last {
                 // A counter that went backwards means the interface was recreated: that second is zero.
                 let dt = max(now.timeIntervalSince(l.time), 0.001)
@@ -117,7 +108,7 @@ final class TrafficMonitor: ObservableObject {
             }
             last = (now, c.rx, c.tx)
         } else {
-            running = false
+            if running { running = false }
             last = nil
         }
         samples = Self.appended(samples, Sample(time: now, down: down, up: up), window: TimeInterval(Self.window + Self.overscan))
@@ -166,14 +157,22 @@ enum SpeedUnit: String, CaseIterable, Identifiable {
 
 /// "12.4 Mbps" or "1.55 MB/s", by the setting; 0 is "0 bps" or "0 B/s".
 func speedText(_ bytesPerSecond: Double, unit: SpeedUnit = .current) -> String {
+    let p = speedParts(bytesPerSecond, unit: unit)
+    return "\(p.value) \(p.unit)"
+}
+
+/// `speedText` as its figure and its unit, for a big figure with a small unit beside it ("12.4", "Mbps").
+func speedParts(_ bytesPerSecond: Double, unit: SpeedUnit = .current) -> (value: String, unit: String) {
     switch unit {
     case .mbs:
-        return ByteCountFormatter.string(fromByteCount: Int64(bytesPerSecond), countStyle: .file) + "/s"
+        let s = ByteCountFormatter.string(fromByteCount: Int64(max(bytesPerSecond, 0)), countStyle: .file)
+        guard let space = s.lastIndex(of: " ") else { return (s, "/s") }
+        return (String(s[..<space]), String(s[s.index(after: space)...]) + "/s")
     case .mbps:
         let bits = max(bytesPerSecond, 0) * 8
         let scales: [(Double, String)] = [(1e9, "Gbps"), (1e6, "Mbps"), (1e3, "Kbps")]
-        guard let (scale, name) = scales.first(where: { bits >= $0.0 }) else { return "\(Int(bits)) bps" }
+        guard let (scale, name) = scales.first(where: { bits >= $0.0 }) else { return ("\(Int(bits))", "bps") }
         let v = bits / scale
-        return String(format: v < 10 ? "%.2f %@" : v < 100 ? "%.1f %@" : "%.0f %@", v, name)
+        return (String(format: v < 10 ? "%.2f" : v < 100 ? "%.1f" : "%.0f", v), name)
     }
 }

@@ -42,6 +42,12 @@ public enum Palette {
     public static let success = Tone(light: 0x1B7A3D, dark: 0x5FD38A)
     /// Warnings that are not failures.
     public static let warning = Tone(light: 0x8F5600, dark: 0xF7BC3A)
+    /// Home's Routing card.
+    public static let violet = Tone(light: 0x6D3FD1, dark: 0xB48CFF)
+    /// Home's Smart Select card.
+    public static let coral = Tone(light: 0xB8432F, dark: 0xFF8A7A)
+    /// An icon on a `success` fill (Home's connect button while connected).
+    public static let onSuccess = Tone(light: 0xFFFFFF, dark: 0x08140E)
 }
 
 /// A tunnel's line color, like a metro line: it follows the tunnel everywhere
@@ -78,6 +84,9 @@ public enum Radius {
     public static let control: CGFloat = 6
     public static let row: CGFloat = 8
     public static let panel: CGFloat = 12
+    /// Home's cards, and its connection card.
+    public static let card: CGFloat = 18
+    public static let hero: CGFloat = 22
 }
 
 public enum Space {
@@ -121,6 +130,8 @@ public enum Glass {
     public static var divider: Color { dynamic(light: NSColor.black.withAlphaComponent(0.08), dark: NSColor.white.withAlphaComponent(0.09)) }
     /// A header row inside a panel.
     public static var header: Color { dynamic(light: NSColor.black.withAlphaComponent(0.04), dark: NSColor.white.withAlphaComponent(0.04)) }
+    /// A well inside a card (Home's server and address rows): darker than the card in dark, a faint shade in light.
+    public static var inset: Color { dynamic(light: NSColor.black.withAlphaComponent(0.04), dark: NSColor.black.withAlphaComponent(0.22)) }
     /// The sidebar's fill.
     public static var sidebar: Color { dynamic(light: NSColor.white.withAlphaComponent(0.25), dark: NSColor.white.withAlphaComponent(0.03)) }
 }

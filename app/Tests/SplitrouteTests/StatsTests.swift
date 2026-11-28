@@ -42,21 +42,17 @@ final class StatsTests: XCTestCase {
     // MARK: Ranges
 
     func testRangesStartWhereTheySay() {
-        let c = cal(), now = date("2026-11-28T14:30:00Z"), since = date("2026-11-28T13:00:00Z")
-        XCTAssertEqual(StatsData.start(of: .connection, now: now, connectedSince: since, calendar: c), since)
-        XCTAssertNil(StatsData.start(of: .connection, now: now, connectedSince: nil, calendar: c), "no connection, no range")
-        XCTAssertEqual(StatsData.start(of: .today, now: now, connectedSince: nil, calendar: c), date("2026-11-28T00:00:00Z"))
-        XCTAssertEqual(StatsData.start(of: .week, now: now, connectedSince: nil, calendar: c), date("2026-11-22T00:00:00Z"), "7 days with today")
-        XCTAssertEqual(StatsData.start(of: .month, now: now, connectedSince: nil, calendar: c), date("2026-10-30T00:00:00Z"), "30 days")
-        XCTAssertEqual(StatsData.start(of: .quarter, now: now, connectedSince: nil, calendar: c), date("2026-08-31T00:00:00Z"), "90 days")
+        let c = cal(), now = date("2026-11-28T14:30:00Z")
+        XCTAssertEqual(StatsData.start(of: .today, now: now, calendar: c), date("2026-11-28T00:00:00Z"))
+        XCTAssertEqual(StatsData.start(of: .week, now: now, calendar: c), date("2026-11-22T00:00:00Z"), "7 days with today")
+        XCTAssertEqual(StatsData.start(of: .month, now: now, calendar: c), date("2026-10-30T00:00:00Z"), "30 days")
+        XCTAssertEqual(StatsData.start(of: .quarter, now: now, calendar: c), date("2026-08-31T00:00:00Z"), "90 days")
     }
 
     func testGranularityGrowsWithTheRange() {
         let now = date("2026-11-28T14:30:00Z")
-        XCTAssertEqual(StatsData.granularity(of: .connection, start: now.addingTimeInterval(-3600), now: now), .fiveMinutes)
-        XCTAssertEqual(StatsData.granularity(of: .connection, start: now.addingTimeInterval(-4 * 3600), now: now), .hour)
-        XCTAssertEqual(StatsData.granularity(of: .today, start: now, now: now), .halfHour, "today is shown by the half hour")
-        for r in [StatsRange.week, .month, .quarter] { XCTAssertEqual(StatsData.granularity(of: r, start: now, now: now), .day) }
+        XCTAssertEqual(StatsData.granularity(of: .today), .hour, "today is shown by the hour")
+        for r in [StatsRange.week, .month, .quarter] { XCTAssertEqual(StatsData.granularity(of: r), .day) }
     }
 
     func testTheSmallerBarOverlapsTheBiggerFromTheBottom() {
@@ -76,13 +72,8 @@ final class StatsTests: XCTestCase {
         let c = cal(), now = date("2026-11-28T14:30:00Z")
         let month = StatsData.domain(of: .month, start: date("2026-10-30T00:00:00Z"), now: now, granularity: .day, calendar: c)
         XCTAssertEqual(month, date("2026-10-30T00:00:00Z")...date("2026-11-29T00:00:00Z"), "30 days, today included, even with one day of data")
-        let today = StatsData.domain(of: .today, start: date("2026-11-28T00:00:00Z"), now: now, granularity: .halfHour, calendar: c)
+        let today = StatsData.domain(of: .today, start: date("2026-11-28T00:00:00Z"), now: now, granularity: .hour, calendar: c)
         XCTAssertEqual(today, date("2026-11-28T00:00:00Z")...date("2026-11-29T00:00:00Z"), "the whole day")
-        let young = StatsData.domain(of: .connection, start: date("2026-11-28T14:26:00Z"), now: now, granularity: .fiveMinutes, calendar: c)
-        XCTAssertEqual(young.lowerBound, date("2026-11-28T14:25:00Z"))
-        XCTAssertGreaterThanOrEqual(young.upperBound.timeIntervalSince(young.lowerBound), 1800, "never narrower than half an hour")
-        let long = StatsData.domain(of: .connection, start: date("2026-11-28T08:10:00Z"), now: now, granularity: .hour, calendar: c)
-        XCTAssertEqual(long, date("2026-11-28T08:00:00Z")...date("2026-11-28T15:00:00Z"))
     }
 
     func testBucketsAreSummedIntoHoursAndDays() {
@@ -94,12 +85,27 @@ final class StatsTests: XCTestCase {
         XCTAssertEqual(hours.map(\.date), [date("2026-11-27T23:00:00Z"), date("2026-11-28T10:00:00Z"), date("2026-11-28T11:00:00Z")])
         let days = StatsData.points(rows, by: .day, calendar: c)
         XCTAssertEqual(days.map(\.directDown), [1, 9])
-        XCTAssertEqual(StatsData.points(rows, by: .fiveMinutes, calendar: c).count, 4)
-        let halves = StatsData.points(rows, by: .halfHour, calendar: c)
-        XCTAssertEqual(halves.map(\.date), [date("2026-11-27T23:30:00Z"), date("2026-11-28T10:00:00Z"), date("2026-11-28T10:30:00Z"), date("2026-11-28T11:00:00Z")])
-        XCTAssertEqual(halves.map(\.proxyDown), [10, 20, 30, 40], "05 to the first half, 55 to the second")
         let t = StatsData.totals(rows)
         XCTAssertEqual([t.down, t.proxyDown, t.directDown, t.peakDown], [110, 100, 10, 4], "totals add the classes; the peak is the highest bucket's")
+    }
+
+    /// A refresh reads from the newest column's start and rebuilds only that column and newer ones: the same columns as reading
+    /// the whole range again.
+    func testARefreshRebuildsOnlyTheNewestColumn() {
+        let c = cal()
+        func bucket(_ s: String, down: Int) -> TrafficBucket { TrafficBucket(bucket: Store.bucket(of: date(s)), directDown: down, peakDown: down) }
+        let before = [bucket("2026-11-27T10:00:00Z", down: 1), bucket("2026-11-28T09:00:00Z", down: 2)]
+        let old = StatsData.points(before, by: .day, calendar: c)
+        let from = StatsData.refetchFrom(old, rangeFrom: 0)
+        XCTAssertEqual(from, Store.bucket(of: date("2026-11-28T00:00:00Z")), "the newest column's start")
+        // Since then: 09:00 grew (it was filling) and two buckets came, one the next day.
+        let after = [bucket("2026-11-27T10:00:00Z", down: 1), bucket("2026-11-28T09:00:00Z", down: 5), bucket("2026-11-28T09:05:00Z", down: 3),
+                     bucket("2026-11-29T01:00:00Z", down: 7)]
+        let merged = StatsData.merged(old, fresh: after.filter { $0.bucket >= from }, by: .day, calendar: c)
+        XCTAssertEqual(merged, StatsData.points(after, by: .day, calendar: c))
+        XCTAssertEqual(merged.map(\.directDown), [1, 8, 7])
+        XCTAssertEqual(StatsData.totals(merged), StatsData.totals(after), "the totals of the columns are the buckets' totals")
+        XCTAssertEqual(StatsData.refetchFrom([], rangeFrom: 42), 42, "nothing yet: the whole range")
     }
 
     /// The average speed is a column's bytes over the time that was recorded in it, not over the whole column.
@@ -125,5 +131,29 @@ final class StatsTests: XCTestCase {
         XCTAssertEqual(StatsData.uptime(1802), "30:02")
         XCTAssertEqual(StatsData.uptime(3600 + 5 * 60 + 30), "1:05:30")
         XCTAssertEqual(StatsData.uptime(-5), "00:00", "a clock that moved back shows zero")
+    }
+}
+
+final class LatencyResultTests: XCTestCase {
+    func testPingIsTheMedianJitterTheMeanStepAndLossTheFailedShare() {
+        let r = LatencyResult.summarize([.ms(50), .ms(70), .failed("Timeout", detail: nil), .ms(60), .ms(90)], server: "a", at: Date())
+        XCTAssertEqual(r.ms, 65, "median of 50, 60, 70, 90")
+        XCTAssertEqual(r.jitter, 20, "|70-50| + |60-70| + |90-60| = 60, over 3 steps")
+        XCTAssertEqual(r.loss, 0.2, accuracy: 1e-9)
+        XCTAssertNil(r.failure)
+        let none = LatencyResult.summarize([.failed("Timeout", detail: nil), .failed("Blocked by the kill switch", detail: nil)], server: "a", at: Date())
+        XCTAssertNil(none.ms)
+        XCTAssertEqual(none.failure, "Blocked by the kill switch", "every probe failed: say why, not just 100%")
+        XCTAssertEqual(none.loss, 1)
+        XCTAssertNil(LatencyResult.summarize([.ms(40)], server: "a", at: Date()).jitter, "one answer has no jitter")
+    }
+
+    func testQualityBandsFitRequestTimes() {
+        XCTAssertEqual(LatencyResult.quality(149), .excellent)
+        XCTAssertEqual(LatencyResult.quality(299), .good)
+        XCTAssertEqual(LatencyResult.quality(999), .fair)
+        XCTAssertEqual(LatencyResult.quality(1000), .poor)
+        XCTAssertEqual(LatencyResult.gauge(4000), 1)
+        XCTAssertEqual(LatencyResult.gauge(250), 0.5, accuracy: 1e-9)
     }
 }

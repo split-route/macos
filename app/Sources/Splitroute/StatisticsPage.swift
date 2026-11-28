@@ -10,8 +10,13 @@ struct ConnectionLine: View {
 
     var body: some View {
         if model.health == .active, let since = model.connectedSince, let name = model.selectedTunnel?.name {
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                Text("\(StatsData.uptime(ctx.date.timeIntervalSince(since))) - \(name)")
+            // On the connection's own second, so each tick turns the figure over; off screen it doesn't tick.
+            if model.settingsVisible {
+                TimelineView(.periodic(from: since, by: 1)) { ctx in
+                    Text("\(StatsData.uptime(ctx.date.timeIntervalSince(since))) - \(name)")
+                }
+            } else {
+                Text("\(StatsData.uptime(Date().timeIntervalSince(since))) - \(name)")
             }
         } else {
             Text(fallback)
@@ -19,87 +24,66 @@ struct ConnectionLine: View {
     }
 }
 
-/// Statistics: what the engine carried, direct and through a server, for a range (this connection, today, the last week, month
-/// or three months). It is recorded by the app while it runs (`AppModel+Stats.swift`).
+/// Statistics: what the engine carried, direct and through a server, for a range (today, the last week, month or three months; the
+/// current connection is on Home). It is recorded by the app while it runs (`AppModel+Stats.swift`).
 struct StatisticsPage: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage("statsRange") private var rangeName = StatsRange.today.rawValue
-    @AppStorage(Prefs.recordStats) private var record = true
-    @State private var rows: [TrafficBucket] = []
+    /// What the charts and cards show, worked out off the main actor when the data changes, never on a redraw (a redraw comes with
+    /// every change the model publishes and every hover).
+    @State private var shown = Shown()
+    /// The newest load; an older one that finishes after it is dropped (a reset must not come back from a load that started before).
+    @State private var loadID = 0
     @State private var confirmingReset = false
     /// The time under the pointer on each chart: a chart shows its tooltip only for its own pointer.
     @State private var trafficHover: Date?
     @State private var speedHover: Date?
 
-    /// The Connection range only exists while connected; without a connection the page shows today (and goes back to the
-    /// chosen range when it connects again).
-    private var connected: Bool { model.vpnOn && model.connectedSince != nil }
-    private var range: StatsRange {
-        let r = StatsRange(rawValue: rangeName) ?? .today
-        return r == .connection && !connected ? .today : r
-    }
-    private var ranges: [StatsRange] { connected ? StatsRange.allCases : StatsRange.allCases.filter { $0 != .connection } }
+    /// A range stored by an older version ("Connection") reads as today.
+    private var range: StatsRange { StatsRange(rawValue: rangeName) ?? .today }
 
     var body: some View {
         PageScaffold("Statistics") {
-            EmptyView()
-        } content: {
-            recordPanel
-            // The Connection tab carries the connection's uptime in brackets, ticking each second.
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                SheetTabs(options: ranges, selection: Binding(get: { range }, set: { rangeName = $0.rawValue }),
-                          title: { r in
-                              guard r == .connection, let since = model.connectedSince else { return r.rawValue }
-                              return "\(r.rawValue) (\(StatsData.uptime(ctx.date.timeIntervalSince(since))))"
-                          })
+            Button { confirmingReset = true } label: {
+                Image(systemName: "trash").font(.system(size: 14, weight: .medium)).foregroundStyle(Palette.ink.color)
+                    .frame(width: 38, height: 38).contentShape(Circle())
             }
+            .buttonStyle(.plain).toolbarCircleGlass()
+            .help("Delete all statistics").accessibilityLabel("Delete all statistics")
+        } content: {
+            SheetTabs(options: StatsRange.allCases, selection: Binding(get: { range }, set: { rangeName = $0.rawValue }), title: { $0.rawValue })
             .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, Space.s)
             cards
-            if rows.isEmpty {
-                Text(record ? "Nothing recorded in this range yet." : "Recording is off. Turn it on to count the traffic.")
+            if shown.points.isEmpty {
+                Text("Nothing recorded in this range yet.")
                     .font(TypeScale.body).foregroundStyle(Palette.inkSecondary.color)
                     .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, Space.xl)
             } else {
                 chart()
             }
-            if !rows.isEmpty { speedChart() }
+            if !shown.points.isEmpty { speedChart() }
         }
-        .task(id: rangeName) {
+        // Every 30 s while on screen (history, not a live view: Home has the live figures); nothing while the window is off screen.
+        .task(id: "\(rangeName) \(model.settingsVisible)") {
+            guard model.settingsVisible else { return }
             while !Task.isCancelled {
                 await load()
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
             }
         }
-        .onChange(of: model.statsRevision) { _, _ in Task { await load() } }
-        .onChange(of: connected) { _, _ in Task { await load() } }
+        .onChange(of: model.statsRevision) { _, _ in Task { await load(full: true) } }
         .confirmationDialog("Delete all statistics?", isPresented: $confirmingReset) {
             Button("Delete", role: .destructive) { model.resetStats() }
         } message: {
-            Text("The recorded traffic is deleted. Counting goes on if recording is on.")
-        }
-    }
-
-    // MARK: Recording
-
-    private var recordPanel: some View {
-        Panel {
-            FormRow("Record statistics", detail: "Kept on this Mac and nothing is sent anywhere. Turning it on or off restarts the connection once.",
-                    error: model.error("recordStats")) {
-                settingsSwitch("Record statistics", isOn: Binding(get: { record }, set: { on in Task { await model.setRecordStats(on) } }))
-            }
-            Hairline()
-            FormRow("Reset data", detail: "Delete everything recorded.") {
-                Button("Reset…") { confirmingReset = true }.buttonStyle(OutlineButtonStyle())
-            }
+            Text("The recorded traffic is deleted. Counting goes on from now.")
         }
     }
 
     // MARK: Cards
 
-    private var totals: TrafficTotals { StatsData.totals(rows) }
-
     private var cards: some View {
-        HStack(alignment: .top, spacing: Space.m) {
+        let totals = shown.totals
+        return HStack(alignment: .top, spacing: Space.m) {
             card("Download", Self.bytes(totals.down), ["Proxy: \(Self.bytes(totals.proxyDown))", "Direct: \(Self.bytes(totals.directDown))"],
                  symbol: "arrow.down.circle", tint: Palette.success.color)
             card("Upload", Self.bytes(totals.up), ["Proxy: \(Self.bytes(totals.proxyUp))", "Direct: \(Self.bytes(totals.directUp))"],
@@ -133,18 +117,9 @@ struct StatisticsPage: View {
 
     // MARK: Charts
 
-    private var granularity: StatsGranularity {
-        let start = StatsData.start(of: range, now: Date(), connectedSince: model.connectedSince) ?? Date()
-        return StatsData.granularity(of: range, start: start, now: Date())
-    }
-
     /// Download and upload together, each column split into what a server carried and what went direct.
     private func chart() -> some View {
-        let g = granularity
-        let now = Date()
-        let start = StatsData.start(of: range, now: now, connectedSince: model.connectedSince) ?? now
-        let domain = StatsData.domain(of: range, start: start, now: now, granularity: g)
-        let points = StatsData.points(rows, by: g)
+        let (g, domain, points) = (shown.granularity, shown.domain, shown.points)
         let slot = g.seconds
         let hovered = trafficHover.flatMap { h in points.first { h >= $0.date && h < $0.date.addingTimeInterval(slot) } }
         return Panel {
@@ -208,13 +183,8 @@ struct StatisticsPage: View {
     /// The average speed over the range (Home has the live one): a line each for download and upload, the average of the time
     /// recorded in each column. The peak is in the tooltip and the Peak speed card.
     private func speedChart() -> some View {
-        let g = granularity
-        let now = Date()
-        let start = StatsData.start(of: range, now: now, connectedSince: model.connectedSince) ?? now
-        let domain = StatsData.domain(of: range, start: start, now: now, granularity: g)
-        let points = StatsData.points(rows, by: g)
+        let (g, domain, points, top) = (shown.granularity, shown.domain, shown.points, shown.speedTop)
         let slot = g.seconds
-        let top = TrafficMonitor.niceTop(Double(points.map { max($0.peakDown, $0.peakUp) }.max() ?? 0))
         // The dots and lines sit at a slot's start (a day's middle), so the pointer picks the nearest of them, not the slot it is in.
         let hovered = speedHover.flatMap { h in points.min { abs(speedX($0, slot, g).timeIntervalSince(h)) < abs(speedX($1, slot, g).timeIntervalSince(h)) } }
         return Panel {
@@ -368,12 +338,10 @@ struct StatisticsPage: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// The labels along the time axis: hours for a day, minutes for a young connection, weekdays for a week, dates beyond.
+    /// The labels along the time axis: hours for a day, weekdays for a week, dates beyond.
     @AxisContentBuilder private func xAxis(_ g: StatsGranularity) -> some AxisContent {
-        switch (g, range) {
-        case (.fiveMinutes, _): AxisMarks(values: .stride(by: .minute, count: 30)) { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.hour().minute()) }
-        case (.halfHour, _), (.hour, .today): AxisMarks(values: .stride(by: .hour, count: 6)) { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.hour()) }
-        case (.hour, _): AxisMarks(values: .stride(by: .hour, count: 2)) { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.hour()) }
+        switch (g, shown.range) {
+        case (.hour, _): AxisMarks(values: .stride(by: .hour, count: 6)) { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.hour()) }
         case (.day, .week): AxisMarks(values: .stride(by: .day)) { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.weekday(.abbreviated)) }
         case (.day, .month): AxisMarks(values: .stride(by: .day, count: 7)) { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.month(.abbreviated).day()) }
         default: AxisMarks(values: .stride(by: .day, count: 14)) { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.month(.abbreviated).day()) }
@@ -382,16 +350,35 @@ struct StatisticsPage: View {
 
     // MARK: Data
 
-    private func load() async {
+    /// The range's columns, totals and scales. The range's start and its granularity are the key: while they stay the same only
+    /// the newest column is read again (`StatsData.merged`), so a refresh of three months reads a day's buckets, not all of them.
+    /// `full` reads everything again (after a reset).
+    struct Shown: Equatable {
+        var range: StatsRange = .today
+        var from = -1
+        var granularity: StatsGranularity = .hour
+        var domain = Date.distantPast...Date.distantPast
+        var points: [TrafficPoint] = []
+        var totals = TrafficTotals()
+        var speedTop = 0.0
+    }
+
+    private func load(full: Bool = false) async {
         guard let store = model.store else { return }
-        let now = Date()
-        guard let start = StatsData.start(of: range, now: now, connectedSince: model.vpnOn ? model.connectedSince : nil) else {
-            rows = []
-            return
-        }
-        let from = Store.bucket(of: start)
-        let found = await Task.detached(priority: .utility) { (try? store.traffic(from: from)) ?? [] }.value
-        if found != rows { rows = found }
+        loadID += 1
+        let id = loadID
+        let now = Date(), r = range
+        let start = StatsData.start(of: r, now: now)
+        let from = Store.bucket(of: start), g = StatsData.granularity(of: r)
+        let old = !full && shown.range == r && shown.from == from && shown.granularity == g ? shown.points : []
+        let next = await Task.detached(priority: .utility) { () -> Shown in
+            let fresh = (try? store.traffic(from: StatsData.refetchFrom(old, rangeFrom: from))) ?? []
+            let points = StatsData.merged(old, fresh: fresh, by: g)
+            return Shown(range: r, from: from, granularity: g, domain: StatsData.domain(of: r, start: start, now: now, granularity: g),
+                         points: points, totals: StatsData.totals(points),
+                         speedTop: TrafficMonitor.niceTop(Double(points.map { max($0.peakDown, $0.peakUp) }.max() ?? 0)))
+        }.value
+        if id == loadID, next != shown { shown = next }
     }
 
     private static let byteFormatter: ByteCountFormatter = {
