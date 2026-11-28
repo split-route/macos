@@ -3,7 +3,8 @@ import Foundation
 
 /// Where the app keeps its state: `~/Library/Application Support/Splitroute` (0700). The database holds metadata; what a
 /// tunnel runs (a profile with keys, a link's options with its password) and a subscription's address (it carries the
-/// user's token) are separate 0600 files, hash-checked before they go to the service. Credentials live in the Keychain.
+/// user's token) are separate 0600 files, hash-checked before they go to the service. Saved credentials are 0600 files too
+/// (`SavedCredentials`), until the Keychain can be used.
 struct AppFiles {
     let root: URL
 
