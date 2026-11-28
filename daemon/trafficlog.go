@@ -28,15 +28,20 @@ type trafficLog struct {
 	speeds  []api.SpeedSample // the last two minutes, a sample a second
 	lastAt  time.Time
 	last    core.Stats // the counters at the last sample: the delta is what came since (same engine start), or all of it (a new one)
+	// The current connection's totals: reset when the VPN switch goes on (connected_since changes), so a reconnect starts from
+	// zero instead of carrying a shared 5-minute bucket's earlier bytes.
+	session      api.TrafficSession
+	sessionSince time.Time
 }
 
 func newTrafficLog() *trafficLog { return &trafficLog{buckets: map[int64]*api.TrafficBucket{}} }
 
 func bucketOf(t time.Time) int64 { return t.Unix() / trafficBucketSeconds }
 
-// add puts what came since the last sample into the bucket of `now`. The counters begin at zero when the engine starts, so a new
-// start time means all of `st` is new. A counter never goes back within one start; a smaller number adds nothing.
-func (l *trafficLog) add(now time.Time, st core.Stats) {
+// add puts what came since the last sample into the bucket of `now`, and into the session of `connected` (when the VPN switch went
+// on; zero: none). The counters begin at zero when the engine starts, so a new start time means all of `st` is new. A counter never
+// goes back within one start; a smaller number adds nothing.
+func (l *trafficLog) add(now time.Time, st core.Stats, connected time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	prev := l.last
@@ -55,6 +60,16 @@ func (l *trafficLog) add(now time.Time, st core.Stats) {
 	b.ProxyUp += d(st.ProxyUp, prev.ProxyUp)
 	b.PeakDown = max(b.PeakDown, st.PeakDown)
 	b.PeakUp = max(b.PeakUp, st.PeakUp)
+	if !connected.Equal(l.sessionSince) {
+		l.session, l.sessionSince = api.TrafficSession{Since: connected.UnixMilli()}, connected
+	}
+	if !connected.IsZero() {
+		s := &l.session
+		s.Down += d(st.DirectDown, prev.DirectDown) + d(st.ProxyDown, prev.ProxyDown)
+		s.Up += d(st.DirectUp, prev.DirectUp) + d(st.ProxyUp, prev.ProxyUp)
+		s.PeakDown = max(s.PeakDown, st.PeakDown)
+		s.PeakUp = max(s.PeakUp, st.PeakUp)
+	}
 	// The rate over the time since the last sample (a restart counts from nothing: its first sample has no earlier one to measure from).
 	if dt := now.Sub(l.lastAt).Seconds(); l.last.Since.Equal(st.Since) && !l.lastAt.IsZero() && dt > 0 && dt < 5 {
 		down := d(st.DirectDown, prev.DirectDown) + d(st.ProxyDown, prev.ProxyDown)
@@ -65,6 +80,18 @@ func (l *trafficLog) add(now time.Time, st core.Stats) {
 		}
 	}
 	l.last, l.lastAt = st, now
+}
+
+// currentSession is the totals of the connection that started at `connected`; nil when there is none or nothing was sampled in it
+// yet (the app then shows zero).
+func (l *trafficLog) currentSession(connected time.Time) *api.TrafficSession {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if connected.IsZero() || !connected.Equal(l.sessionSince) {
+		return nil
+	}
+	s := l.session
+	return &s
 }
 
 // speedsSince is the per-second rates after `ms`, oldest first.
@@ -118,7 +145,7 @@ func (a *app) recordTraffic(ctx context.Context) {
 			return
 		case now := <-tick.C:
 			if st, ok := a.host.engineStats(); ok {
-				a.traffic.add(now, st)
+				a.traffic.add(now, st, a.host.connectedSince())
 			}
 			if now.Sub(pruned) > time.Hour {
 				a.traffic.prune(now)

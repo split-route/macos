@@ -377,7 +377,7 @@ func TestLegacyExportReadsTheRootOnlyFiles(t *testing.T) {
 
 // The same JSON the app's ServiceLinkTests builds: the two sides must agree on the wire.
 func TestSnapshotFromTheApp(t *testing.T) {
-	const golden = `{"block_ipv6":true,"block_quic":true,"block_stun":true,"lists":[{"action":"direct","format":"rules","name":"Office","rules":{"domain_suffix":["example.com"],"ip_cidr":["8.8.8.0/24"]}},{"action":"block","name":"malware"},{"action":"tunnel","format":"rules","name":"Work list","rules":{"domain":["a.example.com"],"mode":"and","port":[443]},"tunnel":"Work"}],"lists_on":true,"retry":["*"],"selected":"t1","tunnels":[{"id":"t1","name":"Proxy","needs_auth":false,"options":{"server":"example.com","server_port":443,"type":"vless"},"protocol":"vless"},{"id":"t2","name":"Work","needs_auth":true,"password":"pw","profile":"client\n","protocol":"openvpn","username":"alice"}],"vpn":true}`
+	const golden = `{"block_ipv6":true,"block_quic":true,"block_stun":true,"lists":[{"action":"direct","format":"rules","name":"Office","rules":{"domain_suffix":["example.com"],"ip_cidr":["8.8.8.0/24"]}},{"action":"block","name":"malware"},{"action":"tunnel","format":"rules","name":"Work list","rules":{"domain":["a.example.com"],"mode":"and","port":[443]},"tunnel":"Work"}],"lists_on":true,"retry":["*"],"selected":"t1","stats":true,"tunnels":[{"id":"t1","name":"Proxy","needs_auth":false,"options":{"server":"example.com","server_port":443,"type":"vless"},"protocol":"vless"},{"id":"t2","name":"Work","needs_auth":true,"password":"pw","profile":"client\n","protocol":"openvpn","username":"alice"}],"vpn":true}`
 	dec := json.NewDecoder(strings.NewReader(golden))
 	dec.DisallowUnknownFields() // a field the app sends that the daemon doesn't know is a mismatch
 	var s api.Snapshot
@@ -387,7 +387,7 @@ func TestSnapshotFromTheApp(t *testing.T) {
 	if err := s.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if !s.VPN || !s.ListsOn || s.Selected != "t1" || len(s.Tunnels) != 2 || len(s.Lists) != 3 || s.Tunnels[1].Username != "alice" || s.Lists[2].Tunnel != "Work" || s.Retry[0] != "*" {
+	if !s.VPN || !s.ListsOn || s.Selected != "t1" || len(s.Tunnels) != 2 || len(s.Lists) != 3 || s.Tunnels[1].Username != "alice" || s.Lists[2].Tunnel != "Work" || s.Retry[0] != "*" || !s.Stats {
 		t.Errorf("decoded %+v", s)
 	}
 }
@@ -739,7 +739,7 @@ func TestApplyStatsReachesTheEngineAndTheLogIsReportedWhileRecording(t *testing.
 	eng.stats = core.Stats{Since: time.UnixMilli(1_700_000_000_000), DirectDown: 10, ProxyDown: 300}
 	eng.mu.Unlock()
 	if st, ok := a.host.engineStats(); ok {
-		a.traffic.add(time.Unix(1_700_000_100, 0), st)
+		a.traffic.add(time.Unix(1_700_000_100, 0), st, time.Time{})
 	}
 	got, ok := a.Traffic(0)
 	if !ok || len(got.Buckets) != 1 || got.Buckets[0].ProxyDown != 300 || got.Buckets[0].DirectDown != 10 {

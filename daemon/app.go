@@ -102,7 +102,7 @@ func (a *app) Traffic(sinceBucket int64) (api.Traffic, bool) {
 	if !a.host.recording() {
 		return api.Traffic{}, false
 	}
-	return api.Traffic{Buckets: a.traffic.since(sinceBucket)}, true
+	return api.Traffic{Buckets: a.traffic.since(sinceBucket), Session: a.traffic.currentSession(a.host.connectedSince())}, true
 }
 
 // Speeds are the per-second rates after `sinceMS`; nothing while recording is off (no tracker is attached).

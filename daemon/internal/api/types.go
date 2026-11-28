@@ -240,7 +240,7 @@ type ListCount struct {
 
 // APIRevision is bumped when the app needs something of the service that an older one would silently ignore (a new
 // snapshot field, say). The app compares it with the one it needs and says the service must be restarted.
-const APIRevision = 19 // 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
+const APIRevision = 20 // 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
 
 // Status is what the control socket returns for `status`.
 type Status struct {
@@ -398,6 +398,18 @@ type Traffic struct {
 	// The Home chart draws them: the tun's byte counters count a proxied byte twice (the engine's stack passes it through the tun
 	// again), so they read about double.
 	Speeds []SpeedSample `json:"speeds,omitempty"`
+	// Session is the current connection's totals (API rev 20); absent while disconnected or before its first sample.
+	Session *TrafficSession `json:"session,omitempty"`
+}
+
+// TrafficSession is what the engine carried since the VPN switch went on (`since`, milliseconds since 1970, the same as
+// Status.connected_since): bytes in each direction (both classes) and the fastest second.
+type TrafficSession struct {
+	Since    int64 `json:"since"`
+	Down     int64 `json:"down"`
+	Up       int64 `json:"up"`
+	PeakDown int64 `json:"peak_down"`
+	PeakUp   int64 `json:"peak_up"`
 }
 
 // SpeedSample is the rate over one second: bytes a second in each direction (both classes), at a time in milliseconds since 1970.
