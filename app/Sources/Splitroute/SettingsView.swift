@@ -16,7 +16,6 @@ struct SettingsView: View {
         .font(TypeScale.body)
         .foregroundStyle(Palette.ink.color)
         .environment(\.pageScrollTarget, Binding(get: { model.settingsScrollTarget }, set: { model.settingsScrollTarget = $0 }))
-        .frame(minWidth: 920, minHeight: 520) // the window's smallest size too (the hosting controller passes it on); same as `main.swift`
         .onAppear { followTraffic() }
         .onChange(of: model.settingsVisible) { _, _ in followTraffic() }
         .onChange(of: page) { _, _ in followTraffic() }

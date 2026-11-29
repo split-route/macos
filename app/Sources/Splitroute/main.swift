@@ -165,13 +165,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             w.isOpaque = false
             w.isReleasedWhenClosed = false
             w.delegate = self
-            // The window's smallest size comes from the SwiftUI view's own minimum (`SettingsView`), which the hosting controller turns
-            // into the window's, safe areas included. (Clearing `sizingOptions` made the window shrink below it and lose its corners.)
-            w.contentViewController = NSHostingController(rootView: SettingsView().environmentObject(model).environmentObject(model.updater))
-            w.setContentSize(NSSize(width: 950, height: 600))
-            w.center()
-            w.setFrameAutosaveName("Settings9") // a new name, so the default size below applies once
-            w.contentMinSize = Self.settingsMinContent // smaller and the Home cards break; the default is 950 x 616 (the three-column Home needs about 944 wide with the 250 pt sidebar)
+            // The window owns its size. The hosting view sits in a plain container: as the content view itself it resets
+            // the window's minimum to its own on every layout (zero with no sizing options, the view's minimum plus the
+            // 66 pt title bar and toolbar with them; a hosting controller does the same).
+            let host = NSHostingView(rootView: SettingsView().environmentObject(model).environmentObject(model.updater))
+            host.sizingOptions = []
+            let box = NSView()
+            host.frame = box.bounds
+            host.autoresizingMask = [.width, .height]
+            box.addSubview(host)
+            w.contentView = box
             if #available(macOS 26, *) {
                 // A window with a toolbar gets the inset traffic lights of macOS 26 (as on the floating sidebar), placed
                 // and hit-tested by AppKit. The toolbar is empty and invisible: it only changes where the lights sit.
@@ -180,6 +183,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 w.toolbar = bar
                 w.toolbarStyle = .unified
                 w.titlebarSeparatorStyle = .none
+            }
+            // After the toolbar, which grows the window by its own height when added.
+            // `contentMinSize`, not `minSize`: with the toolbar, `minSize` adds its 34 pt. With `.fullSizeContentView` the
+            // content is the whole frame, so this is the window's own smallest size.
+            w.contentMinSize = Self.settingsMinFrame
+            w.setFrame(NSRect(x: 0, y: 0, width: 950, height: 640), display: false)
+            w.center()
+            w.setFrameAutosaveName("Settings13") // a new name, so the default size above applies once
+            // A saved frame is restored as it was, even below the minimum, so grow it once.
+            let min = Self.settingsMinFrame
+            if w.frame.width < min.width || w.frame.height < min.height {
+                w.setFrame(NSRect(origin: w.frame.origin, size: NSSize(width: max(w.frame.width, min.width),
+                                                                         height: max(w.frame.height, min.height))), display: false)
             }
             settingsWindow = w
         }
@@ -199,11 +215,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.async { self.settingsWindow?.makeFirstResponder(nil) }
     }
 
-    /// The settings window's smallest content size (also the SwiftUI view's minimum in `SettingsView`: keep the two the same).
-    /// The window ends up 66 pt taller than the view's minimum height (measured: a minimum of 580 gave a 646 pt window, 600 gave 666):
-    /// the title bar and toolbar above the content. So 550 here and in `SettingsView` is a 616 pt window, which is also the default
-    /// height: the default and the smallest size are the same.
-    private static let settingsMinContent = NSSize(width: 920, height: 520)
+    /// The settings window's smallest size, the whole frame: smaller and the Home cards break (three columns need about
+    /// 944 wide with the 250 pt sidebar). The default is 950 x 640.
+    private static let settingsMinFrame = NSSize(width: 920, height: 580)
 
     /// Minimized, hidden, on another Space or fully covered: the window reports it as occluded, and the live pages stop drawing.
     func windowDidChangeOcclusionState(_ notification: Notification) {
