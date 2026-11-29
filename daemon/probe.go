@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,12 +12,14 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/split-route/core"
 	"github.com/split-route/core/importers/openvpn"
 	"github.com/split-route/macos/daemon/internal/api"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // TCP and ping tests time the tunnel's own server, outside the tunnel: they say whether the server is up and how far it
@@ -138,7 +141,9 @@ func resolveServer(ctx context.Context, host string, bound int, bootstrap string
 	if bound == 0 {
 		ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	} else {
-		ips, err = dohLookup(ctx, host, bound, bootstrap)
+		ips, err = lookupVia(bootstrap,
+			func() ([]netip.Addr, error) { return dohLookup(ctx, host, bound, bootstrap) },
+			func() ([]netip.Addr, error) { return boundSystemLookup(ctx, host, bound) })
 	}
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("the server's name can't be looked up: %w", err)
@@ -154,13 +159,46 @@ func resolveServer(ctx context.Context, host string, bound int, bootstrap string
 	return netip.Addr{}, errors.New("the server's name has no address")
 }
 
-// dohLookup asks the bootstrap resolver (a DoH server's address; "" or "system" use the first candidate) for A records.
+// lookupVia is the order a name is looked up in while the engine runs: the system resolver when that is the bootstrap (a
+// network that blocks every public resolver), else the bootstrap resolver over DoH, and the system resolver when that fails.
+// Both ask from the physical interface.
+func lookupVia(bootstrap string, doh, system func() ([]netip.Addr, error)) ([]netip.Addr, error) {
+	if bootstrap == bootstrapSystem {
+		return system()
+	}
+	ips, err := doh()
+	if err == nil && len(ips) > 0 {
+		return ips, nil
+	}
+	if ips2, err2 := system(); err2 == nil && len(ips2) > 0 {
+		return ips2, nil
+	}
+	return ips, err
+}
+
+// boundSystemLookup asks the resolvers the system lists (/etc/resolv.conf) with its sockets bound to the physical
+// interface, so the question never goes into the engine's tun.
+func boundSystemLookup(ctx context.Context, host string, bound int) ([]netip.Addr, error) {
+	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+		d := net.Dialer{Timeout: probeTimeout, Control: bindControl(bound)}
+		return d.DialContext(ctx, network, address)
+	}}
+	return r.LookupNetIP(ctx, "ip4", host)
+}
+
+// dohLookup asks the bootstrap resolver (a DoH server's address; "" or "system" use the first candidate) for A records. It
+// speaks RFC 8484's wire format, the one every candidate serves at /dns-query: the JSON form is Cloudflare's own (Google's is
+// at another path and Quad9's at another port), so a lookup that used it failed whenever the automatic choice was not 1.1.1.1.
 func dohLookup(ctx context.Context, host string, bound int, resolver string) ([]netip.Addr, error) {
 	if resolver == "" || resolver == bootstrapSystem {
 		resolver = bootstrapCandidates[0]
 	}
 	if _, err := netip.ParseAddr(resolver); err != nil {
 		return nil, errors.New("the resolver isn't an address")
+	}
+	query, err := dohQuery(host)
+	if err != nil {
+		return nil, err
 	}
 	client := &http.Client{
 		Timeout: probeTimeout * 2,
@@ -169,11 +207,11 @@ func dohLookup(ctx context.Context, host string, bound int, resolver string) ([]
 			DisableKeepAlives: true,
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+resolver+"/dns-query?type=A&name="+host, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+resolver+"/dns-query?dns="+query, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/dns-json")
+	req.Header.Set("Accept", "application/dns-message")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -182,19 +220,43 @@ func dohLookup(ctx context.Context, host string, bound int, resolver string) ([]
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("the resolver answered %d", resp.StatusCode)
 	}
-	var body struct {
-		Answer []struct {
-			Type int    `json:"type"`
-			Data string `json:"data"`
-		} `json:"Answer"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&body); err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if err != nil {
 		return nil, err
 	}
+	return dohAddrs(body)
+}
+
+// dohQuery is the base64url (no padding) DNS message that asks for host's A records.
+func dohQuery(host string) (string, error) {
+	name, err := dnsmessage.NewName(strings.TrimSuffix(host, ".") + ".")
+	if err != nil {
+		return "", fmt.Errorf("the server's name isn't valid: %w", err)
+	}
+	msg := dnsmessage.Message{
+		Header:    dnsmessage.Header{RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}},
+	}
+	b, err := msg.Pack()
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// dohAddrs is the A records in a DNS answer (a CNAME chain in front of them is the resolver's to follow).
+func dohAddrs(body []byte) ([]netip.Addr, error) {
+	var m dnsmessage.Message
+	if err := m.Unpack(body); err != nil {
+		return nil, fmt.Errorf("the resolver's answer isn't a DNS message: %w", err)
+	}
+	if m.Header.RCode != dnsmessage.RCodeSuccess {
+		return nil, fmt.Errorf("the resolver answered %v", m.Header.RCode)
+	}
 	var ips []netip.Addr
-	for _, r := range body.Answer {
-		if ip, err := netip.ParseAddr(r.Data); err == nil && r.Type == 1 {
-			ips = append(ips, ip)
+	for _, r := range m.Answers {
+		if a, ok := r.Body.(*dnsmessage.AResource); ok {
+			ips = append(ips, netip.AddrFrom4(a.A))
 		}
 	}
 	return ips, nil

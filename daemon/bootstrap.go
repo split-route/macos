@@ -77,6 +77,17 @@ func (p *bootstrapPicker) pick() string {
 	return bootstrapSystem
 }
 
+// dohProbeURL is the query probeDoH sends: RFC 8484's wire format, which all three candidates serve. (The JSON form is
+// Cloudflare's alone: asking Google or Quad9 with it fails, so a network that blocked only Cloudflare was taken to block all
+// three and fell back to the system resolver.)
+func dohProbeURL(ip string) (string, error) {
+	q, err := dohQuery("example.com")
+	if err != nil {
+		return "", err
+	}
+	return "https://" + ip + "/dns-query?dns=" + q, nil
+}
+
 // probeDoH sends one DoH query to ip and says whether a 200 came back. The certificate is checked, as the engine's own
 // lookups check it: a network that answers with its own certificate is no resolver for us.
 func probeDoH(ctx context.Context, ip string) bool {
@@ -87,11 +98,15 @@ func probeDoH(ctx context.Context, ip string) bool {
 			DisableKeepAlives: true,
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+ip+"/dns-query?name=example.com&type=A", nil)
+	url, err := dohProbeURL(ip)
 	if err != nil {
 		return false
 	}
-	req.Header.Set("Accept", "application/dns-json")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Accept", "application/dns-message")
 	resp, err := client.Do(req)
 	if err != nil {
 		return false
