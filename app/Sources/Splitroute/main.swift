@@ -170,8 +170,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             w.contentViewController = NSHostingController(rootView: SettingsView().environmentObject(model).environmentObject(model.updater))
             w.setContentSize(NSSize(width: 950, height: 600))
             w.center()
-            w.setFrameAutosaveName("Settings7") // a new name, so the default size below applies once
-            w.contentMinSize = Self.settingsMinContent // smaller and the Home cards break; the default is 950 x 600 (the three-column Home needs about 944 wide with the 250 pt sidebar)
+            w.setFrameAutosaveName("Settings9") // a new name, so the default size below applies once
+            w.contentMinSize = Self.settingsMinContent // smaller and the Home cards break; the default is 950 x 616 (the three-column Home needs about 944 wide with the 250 pt sidebar)
             if #available(macOS 26, *) {
                 // A window with a toolbar gets the inset traffic lights of macOS 26 (as on the floating sidebar), placed
                 // and hit-tested by AppKit. The toolbar is empty and invisible: it only changes where the lights sit.
@@ -200,7 +200,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// The settings window's smallest content size (also the SwiftUI view's minimum in `SettingsView`: keep the two the same).
-    private static let settingsMinContent = NSSize(width: 920, height: 600)
+    /// The window ends up 66 pt taller than the view's minimum height (measured: a minimum of 580 gave a 646 pt window, 600 gave 666):
+    /// the title bar and toolbar above the content. So 550 here and in `SettingsView` is a 616 pt window, which is also the default
+    /// height: the default and the smallest size are the same.
+    private static let settingsMinContent = NSSize(width: 920, height: 520)
 
     /// Minimized, hidden, on another Space or fully covered: the window reports it as occluded, and the live pages stop drawing.
     func windowDidChangeOcclusionState(_ notification: Notification) {
