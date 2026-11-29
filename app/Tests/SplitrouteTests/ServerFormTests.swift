@@ -13,6 +13,28 @@ final class ServerFormTests: XCTestCase {
      "transport":{"type":"ws","path":"/p","headers":{"Host":"h.example.com","X-Keep":"1"}}}
     """#
 
+    func testOpenConnectHasNoPortNoSignInAndIsAnEndpoint() throws {
+        XCTAssertTrue(ServerForm.order.contains("openconnect"))
+        let blank = ServerForm.blank("openconnect")
+        XCTAssertEqual(blank["type"] as? String, "openconnect")
+        XCTAssertNil(blank["server_port"], "the port is part of the address")
+        let paths = ServerForm.sections("openconnect").flatMap(\.fields).map { $0.path.joined(separator: ".") }
+        XCTAssertTrue(paths.contains("server") && paths.contains("flavor") && paths.contains("auth_group"))
+        XCTAssertFalse(paths.contains("username") || paths.contains("password") || paths.contains("server_port"), "the sign-in is asked for at connect time")
+        XCTAssertEqual(ServerForm.problem("openconnect", blank), "The address is empty.")
+        var o = blank
+        ServerForm.setString(&o, ["server"], "http://vpn.example.com")
+        XCTAssertEqual(ServerForm.problem("openconnect", o), "The address must be https.")
+        ServerForm.setString(&o, ["server"], "vpn.example.com:8443")
+        XCTAssertNil(ServerForm.problem("openconnect", o))
+        let wrapped = try ServerForm.wrapped(o)
+        XCTAssertTrue(wrapped.contains(#""endpoints""#) && !wrapped.contains(#""outbounds""#), "OpenConnect is an endpoint in sing-box")
+        let fromVless = ServerForm.converted(try options(vless), to: "openconnect")
+        XCTAssertNil(fromVless["server_port"])
+        XCTAssertEqual(fromVless["server"] as? String, "a.example.com")
+        XCTAssertNil(fromVless["uuid"])
+    }
+
     func testEditsChangeOnlyTheirKeyAndKeepTheRestAndTheIntegers() throws {
         var o = try options(vless)
         ServerForm.setString(&o, ["tls", "server_name"], "new.example.com")

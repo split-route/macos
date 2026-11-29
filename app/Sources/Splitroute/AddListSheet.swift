@@ -234,6 +234,9 @@ struct CustomListEditor: View {
     @State private var texts: [String: String] = [:]
     @State private var apps: [String] = []
     @State private var network: Set<String> = []
+    @State private var sniffed: Set<String> = []
+    @State private var clients: Set<String> = []
+    @State private var ipVersion = 0
 
     /// The fields of the rule, grouped, with sing-box's names and a line on what each matches.
     private typealias FieldInfo = (key: String, title: String, hint: String, example: String)
@@ -342,8 +345,42 @@ struct CustomListEditor: View {
                     }
                 }
             }
+            trafficPanel
             SheetNote("One value per line. The service checks every value when you save.")
         }
+    }
+
+    /// Fields about the traffic itself: the protocol and client the engine reads from the first bytes, and the IP version.
+    private var trafficPanel: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
+            Panel {
+                FormRow("Protocol", detail: "What the connection speaks, read from its first bytes.") {
+                    EmptyView()
+                }
+                checkboxGrid(RuleSpec.sniffedProtocols, selection: $sniffed)
+                Hairline()
+                FormRow("Client", detail: "The program behind it, as far as the engine can tell.") {
+                    EmptyView()
+                }
+                checkboxGrid(RuleSpec.clients, selection: $clients)
+                Hairline()
+                FormRow("IP version", detail: "The version of the address it connects to.") {
+                    SelectMenu(title: ipVersion == 0 ? "Any" : "IPv\(ipVersion)", options: [0, 4, 6], label: { $0 == 0 ? "Any" : "IPv\($0)" }, selected: ipVersion) { ipVersion = $0 }
+                }
+            }
+            SheetNote("These look at the traffic, not where it goes, so the engine reads the start of each connection to decide. A rule with only these has no list file.")
+        }
+    }
+
+    private func checkboxGrid(_ values: [String], selection: Binding<Set<String>>) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), alignment: .leading)], alignment: .leading, spacing: Space.s) {
+            ForEach(values, id: \.self) { v in
+                Toggle(v, isOn: Binding(get: { selection.wrappedValue.contains(v) }, set: { on in
+                    if on { selection.wrappedValue.insert(v) } else { selection.wrappedValue.remove(v) }
+                })).toggleStyle(.checkbox).font(TypeScale.body)
+            }
+        }
+        .padding(.horizontal, Space.l).padding(.bottom, Space.m)
     }
 
     /// A group's fields, with no heading of its own: each field names itself.
@@ -427,6 +464,9 @@ struct CustomListEditor: View {
         invert = rules.invert
         apps = rules.applications
         network = Set(rules.network)
+        sniffed = Set(rules.sniffedProtocol)
+        clients = Set(rules.client)
+        ipVersion = rules.ipVersion
         texts = [
             "domain": rules.domain.joined(separator: "\n"), "domain_suffix": rules.domainSuffix.joined(separator: "\n"),
             "domain_keyword": rules.domainKeyword.joined(separator: "\n"), "domain_regex": rules.domainRegex.joined(separator: "\n"),
@@ -450,6 +490,9 @@ struct CustomListEditor: View {
         s.processName = lines("process_name"); s.processPath = lines("process_path"); s.processPathRegex = lines("process_path_regex")
         s.applications = apps
         s.network = Self.networks.filter { network.contains($0) }
+        s.sniffedProtocol = RuleSpec.sniffedProtocols.filter { sniffed.contains($0) }
+        s.client = RuleSpec.clients.filter { clients.contains($0) }
+        s.ipVersion = ipVersion
         for p in lines("port") {
             guard let n = Int(p), (1...65535).contains(n) else { throw StoreError("port: \"\(p)\" is not a port from 1 to 65535.") }
             s.port.append(n)

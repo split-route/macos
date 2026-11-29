@@ -56,10 +56,8 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// Home and Servers already show the connection; the other pages get it in the sidebar.
-    private var sidebarStatus: String? {
-        model.connError == nil && page != .home && page != .tunnels ? model.sidebarStatus : nil
-    }
+    /// The sidebar shows no connection status footer.
+    private var sidebarStatus: String? { nil }
 
     /// macOS 26+: a floating Liquid Glass sidebar of a fixed width (no divider to drag, nothing to collapse).
     @available(macOS 26, *)

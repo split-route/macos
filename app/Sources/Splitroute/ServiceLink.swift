@@ -51,7 +51,7 @@ final class ServiceLink {
     /// What the snapshot needs from the main actor: the retry and load-all asks and the credentials in use.
     private func inputs() throws -> (retry: Set<String>, loadAll: Bool, suspended: Bool, recordStats: Bool, credentials: [Int64: TunnelSecrets], trial: WireTunnel?) {
         var creds: [Int64: TunnelSecrets] = [:]
-        for t in try store.tunnels() where t.isOpenVPN { if let c = credentials(t.id) { creds[t.id] = c } }
+        for t in try store.tunnels() where t.hasSession { if let c = credentials(t.id) { creds[t.id] = c } }
         return (retry, loadAll, suspended, recordStats, creds, trial)
     }
 
@@ -125,6 +125,12 @@ final class ServiceLink {
                     continue
                 }
                 w.options = o
+                // OpenConnect: the options hold no sign-in; the service adds it in memory for the one login.
+                if t.isOpenConnect, t.needsAuth, let c = credentials[t.id], !(c.username.isEmpty && c.password.isEmpty) {
+                    w.username = c.username.nilIfEmpty
+                    w.password = c.password.nilIfEmpty
+                    sent.insert(t.id)
+                }
             }
             tunnels.append(w)
         }

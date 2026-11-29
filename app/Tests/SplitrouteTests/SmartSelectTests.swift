@@ -9,6 +9,14 @@ final class SmartSelectTests: XCTestCase {
         return s
     }
 
+    func testALoginSessionIsNeverInThePool() {
+        let me = t(1, "me", sub: 7)
+        let all = [me, t(2, "vpn", kind: "openvpn", sub: 7), t(3, "office", kind: "openconnect", sub: 7), t(4, "proxy", sub: 7)]
+        XCTAssertEqual(AppModel.smartPool(all, active: me, scope: .group, failedAt: [:], now: Date()).map(\.name), ["me", "proxy"])
+        XCTAssertEqual(all.filter(\.hasSession).map(\.name), ["vpn", "office"])
+        XCTAssertFalse(me.hasSession)
+    }
+
     func testThePoolIsTheActiveServerThenProxyServersOfItsGroup() {
         let me = t(1, "me", sub: 7)
         let all = [me, t(2, "same-a", sub: 7), t(3, "ovpn", kind: "openvpn", sub: 7), t(4, "other", sub: 8), t(5, "same-b", sub: 7), t(6, "left", sub: 7), t(7, "lone")]

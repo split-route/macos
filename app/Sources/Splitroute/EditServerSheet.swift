@@ -31,6 +31,8 @@ struct EditServerSheet: View {
     /// What the test from this dialog found (nil until one ran); it runs on the options as edited, saved or not.
     @State private var trial: TunnelTest?
     @State private var trying = false
+    /// The saved sign-in as the dialog opened, to tell a typed one from the prefilled one.
+    @State private var loadedSecrets = TunnelSecrets()
 
     private var isOpenVPN: Bool { tunnel.protocolName == "openvpn" }
     private var editable: Bool { ServerForm.kinds.contains(kind) && unreadable == nil }
@@ -38,17 +40,20 @@ struct EditServerSheet: View {
     /// Connecting needs the credentials the profile asks for.
     private var canConnect: Bool { !working && (!asksForCredentials || !secrets.isEmpty) }
     private var cleanName: String { name.trimmingCharacters(in: .whitespaces) }
-    private var connectsOnSave: Bool { isOpenVPN && !tunnel.isActive }
+    private var connectsOnSave: Bool { tunnel.hasSession && !tunnel.isActive }
     private var edited: Bool { editable && !NSDictionary(dictionary: original).isEqual(to: draft) }
     private var hasChanges: Bool { edited || cleanName != tunnel.name || (editable && kind != tunnel.protocolName) }
     /// A proxy server has nothing to save until something changed; an OpenVPN one also carries its sign-in.
-    private var canSave: Bool { !working && !cleanName.isEmpty && jsonError == nil && (!editable || hasChanges) }
+    private var canSave: Bool { !working && !cleanName.isEmpty && jsonError == nil && (!editable || hasChanges || secretsChanged) }
+    /// The sign-in typed here differs from what was saved: a new password after a refusal is a change on its own.
+    private var secretsChanged: Bool { asksForCredentials && secrets != loadedSecrets }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header.padding(.horizontal, 22).padding(.top, 20).padding(.bottom, editable ? 26 : 16)
             if editable {
                 ServerEditor(name: $name, kind: $kind, draft: $draft, jsonError: $jsonError, height: 400) {
+                    if tunnel.protocolName == "openconnect" { openConnectSignIn }
                     if let g = tunnel.group { groupNote(g) }
                 }
             } else {
@@ -157,6 +162,19 @@ struct EditServerSheet: View {
         if let g = tunnel.group { groupNote(g) }
     }
 
+    /// OpenConnect: the sign-in is asked for here, never saved with the server's options.
+    @ViewBuilder private var openConnectSignIn: some View {
+        card {
+            inline("Username") { TextField("Username", text: $secrets.username).labelsHidden().darkField().accessibilityLabel("Username") }
+            divider
+            inline("Password") { SecureField("Password", text: $secrets.password).labelsHidden().darkField().accessibilityLabel("Password") }
+            divider
+            shell("Save in the Keychain") { Toggle("Save in the Keychain", isOn: $remember).labelsHidden().toggleStyle(.switch).tint(Accent.color) }
+        }
+        Label("The sign-in is sent to the service to connect and kept in its memory only while the server is on. If the server refuses it, it is not sent again until you change it.", systemImage: "lock.fill")
+            .font(Flat.note).foregroundStyle(Palette.inkSecondary.color).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 14)
+    }
+
     private var nameRow: some View {
         inline("Name") { TextField("Name", text: $name).labelsHidden().darkField().accessibilityLabel("Server name") }
     }
@@ -233,6 +251,7 @@ struct EditServerSheet: View {
     private func load() {
         name = tunnel.name
         secrets = SavedCredentials.load(tunnel.rowID) ?? TunnelSecrets()
+        loadedSecrets = secrets
         server = Self.host(of: tunnel.serverOverride) ?? "" // an old override that carried a port shows its server; saving drops the port
         kind = tunnel.protocolName
         guard ServerForm.kinds.contains(kind) else { return }
@@ -257,7 +276,10 @@ struct EditServerSheet: View {
     private func save(connect: Bool) async {
         working = true
         defer { working = false }
-        let s: TunnelSecrets? = asksForCredentials && !secrets.isEmpty ? secrets : nil
+        // The prefilled sign-in is not sent again when the server refused it (saving the sheet must not clear that mark): only
+        // one the person changed, or one nobody refused.
+        let refused = model.credentialsRefused.contains(tunnel.rowID)
+        let s: TunnelSecrets? = asksForCredentials && !secrets.isEmpty && (secretsChanged || !refused) ? secrets : nil
         error = await model.saveServer(tunnel, name: cleanName, kind: kind, options: edited ? draft : nil, secrets: s, remember: remember,
                                        serverOverride: isOpenVPN ? server : "", connect: connect)
         if error == nil { dismiss() }

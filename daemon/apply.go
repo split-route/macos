@@ -35,8 +35,8 @@ func engineCheck() string {
 
 // desiredTunnels is which tunnels the engine loads while the VPN is on: every
 // tunnel with no session of its own (cheap, and then choosing between them needs
-// no restart), the selected tunnel, and each OpenVPN tunnel that a list names (a
-// loaded OpenVPN tunnel opens a real session, so no others), unless all is set (a connectivity test).
+// no restart), the selected tunnel, and each session tunnel (OpenVPN, OpenConnect) that a list names (a
+// loaded one opens a real login, so no others), unless all is set (a connectivity test).
 func desiredTunnels(ts []api.TunnelSpec, selected string, ls []api.ListSpec, final api.FinalSpec, all bool) map[string]bool {
 	named := map[string]bool{}
 	if final.Tunnel != "" {
@@ -49,7 +49,7 @@ func desiredTunnels(ts []api.TunnelSpec, selected string, ls []api.ListSpec, fin
 	}
 	want := map[string]bool{}
 	for _, t := range ts {
-		if all || t.Protocol != api.ProtocolOpenVPN || t.ID == selected || named[strings.ToLower(t.Name)] {
+		if all || !core.HasSession(t.Protocol) || t.ID == selected || named[strings.ToLower(t.Name)] {
 			want[t.ID] = true
 		}
 	}
@@ -145,11 +145,22 @@ func (a *app) applyLists(s api.Snapshot) error {
 		es       rules.Entries
 		srs      []byte // set for a rule-set list
 		programs bool
+		match    *core.RouteMatch // the route-level fields of a rule built from fields (protocol, client, IP version)
+		noSet    bool             // a rule of only route-level fields: no rule-set file at all
 	}
 	data := make([]content, len(s.Lists))
 	for i, l := range s.Lists {
 		switch l.Format {
 		case api.FormatRules:
+			data[i].match = l.Rules.RouteMatch()
+			if err := l.Rules.Validate(); err != nil {
+				return fmt.Errorf("list %s: %w", l.Name, err)
+			}
+			if !l.Rules.HasSet() {
+				data[i].noSet = true
+				data[i].programs = l.Rules.Programs()
+				break
+			}
 			b, err := core.CompileRules(*l.Rules)
 			if err != nil {
 				return fmt.Errorf("list %s: %w", l.Name, err)
@@ -172,7 +183,9 @@ func (a *app) applyLists(s api.Snapshot) error {
 	for i, l := range s.Lists {
 		id := listID(l.Name)
 		binary := data[i].srs != nil
-		if binary {
+		if data[i].noSet {
+			// Nothing is read for it: the route rule holds the conditions. Its files (from an earlier version of the rule) go.
+		} else if binary {
 			files, programs, err := core.RuleSetFiles(id, l.Action, data[i].srs)
 			if err == nil {
 				err = ruleset.WriteFiles(dir, id, files)
@@ -190,9 +203,11 @@ func (a *app) applyLists(s api.Snapshot) error {
 				warn = append(warn, l.Name+": "+w)
 			}
 		}
-		keep = append(keep, id)
+		if !data[i].noSet {
+			keep = append(keep, id)
+		}
 		counts = append(counts, api.ListCount{Name: l.Name, Action: l.Action, Entries: entryCount(data[i].es)})
-		hl = append(hl, hostList{ID: id, Name: l.Name, Action: l.Action, Tunnel: l.Tunnel, Binary: binary, Programs: data[i].programs})
+		hl = append(hl, hostList{ID: id, Name: l.Name, Action: l.Action, Tunnel: l.Tunnel, Binary: binary, Programs: data[i].programs, Match: data[i].match})
 	}
 	if err := ruleset.Prune(dir, keep); err != nil {
 		log.Printf("rulesets: %v", err)
@@ -273,8 +288,11 @@ func fingerprint(t api.TunnelSpec) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// lacksCredentials is whether an OpenVPN tunnel needs a sign-in or a key password and has none yet.
+// lacksCredentials is whether a session tunnel needs a sign-in (or an OpenVPN key password) and has none yet.
 func lacksCredentials(t api.TunnelSpec) bool {
+	if t.Protocol == api.ProtocolOpenConnect {
+		return t.NeedsAuth && t.Username == "" && t.Password == ""
+	}
 	if t.Protocol != api.ProtocolOpenVPN {
 		return false
 	}
@@ -317,6 +335,9 @@ func (a *app) connect(t api.TunnelSpec) error {
 // again here and the options come from it; the core refuses options of any other
 // protocol that could read a file or steer the engine's own traffic.
 func options(t api.TunnelSpec) (json.RawMessage, error) {
+	if t.Protocol == api.ProtocolOpenConnect {
+		return openConnectOptions(t)
+	}
 	if t.Protocol != api.ProtocolOpenVPN {
 		if err := core.CheckTunnel(t.Protocol, t.Options); err != nil {
 			return nil, err
@@ -332,6 +353,26 @@ func options(t api.TunnelSpec) (json.RawMessage, error) {
 		return nil, err
 	}
 	return json.Marshal(ep)
+}
+
+// openConnectOptions checks the saved options (which hold no sign-in) and adds the sign-in the app sent, in memory only. The
+// engine uses it for one login: when the server refuses it, sing-box forgets the password and asks again, and the tunnel
+// then waits for the app (needs_auth) instead of trying the same password a second time.
+func openConnectOptions(t api.TunnelSpec) (json.RawMessage, error) {
+	if err := core.CheckTunnel(t.Protocol, t.Options); err != nil {
+		return nil, err
+	}
+	var o map[string]any
+	if err := json.Unmarshal(t.Options, &o); err != nil {
+		return nil, err
+	}
+	if t.Username != "" {
+		o["username"] = t.Username
+	}
+	if t.Password != "" {
+		o["password"] = t.Password
+	}
+	return json.Marshal(o)
 }
 
 // checkProfile refuses what the engine can't run, by name, so a profile that

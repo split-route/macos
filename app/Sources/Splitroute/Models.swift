@@ -124,6 +124,8 @@ struct Tunnel: Identifiable, Equatable {
     var rowID: Int64 = 0
     /// The core's protocol name ("openvpn", "vless", ...). Old services send none: OpenVPN.
     var protocolName: String = "openvpn"
+    /// A login of its own (OpenVPN, OpenConnect); see `StoreTunnel.hasSession`.
+    var hasSession: Bool { protocolName == "openvpn" || protocolName == "openconnect" }
     /// The subscription the tunnel came from; nil is the default group.
     var group: String?
     var warning: String?

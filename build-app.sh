@@ -10,7 +10,7 @@ VERSION=${VERSION:-dev}
 APP=build/Splitroute.app
 # The sing-box build tags the core needs (core.RequiredTags); without them the
 # service starts but can't run a tunnel.
-TAGS=with_gvisor,with_quic,with_utls,with_wireguard,with_openvpn
+TAGS=with_gvisor,with_quic,with_utls,with_wireguard,with_openvpn,with_openconnect
 
 (cd app && swift build -c release --arch arm64 --arch x86_64)
 BIN=$(cd app && swift build -c release --arch arm64 --arch x86_64 --show-bin-path)

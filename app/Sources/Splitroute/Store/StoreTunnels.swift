@@ -165,7 +165,8 @@ extension Store {
                 }
                 let now = Store.stamp()
                 try db.execute(sql: "UPDATE tunnels SET name = ?, updated_at = ? WHERE id = ?", arguments: [clean, now, id])
-                if let kind { try db.execute(sql: "UPDATE tunnels SET kind = ? WHERE id = ?", arguments: [kind, id]) }
+                // OpenConnect asks for a sign-in when it connects, so it is stored as needing one; any other kind never does.
+                if let kind { try db.execute(sql: "UPDATE tunnels SET kind = ?, needs_auth = ? WHERE id = ?", arguments: [kind, kind == "openconnect" ? 1 : 0, id]) }
                 if let serverOverride { try db.execute(sql: "UPDATE tunnels SET server_override = ? WHERE id = ?", arguments: [serverOverride, id]) }
                 if let s = source, s.sha != (old["source_sha256"] as String) {
                     let origin: String = old["origin_sha256"]

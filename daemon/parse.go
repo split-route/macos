@@ -75,6 +75,12 @@ func (a *app) CheckRuleSet(data []byte) (api.RuleSetInfo, error) {
 
 // CheckRules says whether the engine can run a rule built from fields, or which value is wrong.
 func (a *app) CheckRules(spec core.RuleSpec) error {
+	if err := spec.Validate(); err != nil {
+		return err
+	}
+	if !spec.HasSet() {
+		return nil // only fields about the traffic itself: nothing to compile
+	}
 	_, err := core.CompileRules(spec)
 	return err
 }

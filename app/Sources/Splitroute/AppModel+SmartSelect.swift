@@ -46,7 +46,7 @@ extension AppModel {
     /// none left in the last ten minutes. No limit: a long list takes the time it takes. Its own group comes first when the
     /// scope is every server.
     static func smartPool(_ all: [StoreTunnel], active: StoreTunnel, scope: SmartScope, failedAt: [String: Date], now: Date) -> [StoreTunnel] {
-        var others = all.filter { !$0.isOpenVPN && $0.id != active.id && now.timeIntervalSince(failedAt[$0.name] ?? .distantPast) > 600 }
+        var others = all.filter { !$0.hasSession && $0.id != active.id && now.timeIntervalSince(failedAt[$0.name] ?? .distantPast) > 600 }
         switch scope {
         case .all: others = others.filter { $0.subscriptionID == active.subscriptionID } + others.filter { $0.subscriptionID != active.subscriptionID }
         case .group: others = others.filter { $0.subscriptionID == active.subscriptionID }
@@ -80,7 +80,7 @@ extension AppModel {
 
     func runSmartSelect() async {
         guard Prefs.bool(Prefs.smartSelect, false), health == .active, !testing, !smartChecking, !busy,
-              let sel = selectedTunnel, sel.protocolName != "openvpn", !serviceOutdated else {
+              let sel = selectedTunnel, !sel.hasSession, !serviceOutdated else {
             smartFailures = 0
             if !vpnOn { smartLastPass = .distantPast } // Auto Select is on again with the next connection: it checks at once
             return
@@ -121,7 +121,7 @@ extension AppModel {
 
     /// Measures the servers worth comparing and moves to the best one (see the rules above); says what it did either way.
     func smartPass(_ reason: SmartReason, alreadyChecking: Bool = false) async {
-        guard let sel = selectedTunnel, sel.protocolName != "openvpn" else {
+        guard let sel = selectedTunnel, !sel.hasSession else {
             smartNote = "Auto Select works with proxy servers. The active OpenVPN server stays."
             return
         }
@@ -186,7 +186,7 @@ extension AppModel {
     func smartApplyAfterTest() async {
         guard Prefs.bool(Prefs.smartSelect, false), Prefs.bool(Prefs.smartAfterTest, true), health == .active,
               TestMethod(rawValue: UserDefaults.standard.string(forKey: Prefs.testMethod) ?? "") ?? .connect == .connect,
-              let sel = selectedTunnel, sel.protocolName != "openvpn", let store, let me = try? stored(sel.name), let all = try? store.tunnels() else { return }
+              let sel = selectedTunnel, !sel.hasSession, let store, let me = try? stored(sel.name), let all = try? store.tunnels() else { return }
         let pool = Self.smartPool(all, active: me, scope: Self.smartScope(), failedAt: failedAt, now: Date())
         var results: [String: Int] = [:]
         for t in pool { if case .ms(let ms)? = testResults[t.name] { results[t.name] = ms } }
@@ -204,7 +204,7 @@ extension AppModel {
     func smartServers() -> [SmartServer] {
         guard let store, let all = try? store.tunnels() else { return [] }
         let groups = Dictionary(uniqueKeysWithValues: ((try? store.subscriptions()) ?? []).map { ($0.id, $0.name) })
-        return all.filter { !$0.isOpenVPN }.map { SmartServer(id: $0.id, name: $0.name, group: $0.subscriptionID.flatMap { groups[$0] }, country: $0.country) }
+        return all.filter { !$0.hasSession }.map { SmartServer(id: $0.id, name: $0.name, group: $0.subscriptionID.flatMap { groups[$0] }, country: $0.country) }
     }
 
     // MARK: Turning it on and off

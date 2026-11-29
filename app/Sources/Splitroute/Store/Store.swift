@@ -32,6 +32,10 @@ struct StoreTunnel: Equatable, Identifiable {
     /// The core's tunnel ID: the app's row ID, never reused.
     var coreID: String { "t\(id)" }
     var isOpenVPN: Bool { kind == "openvpn" }
+    var isOpenConnect: Bool { kind == "openconnect" }
+    /// A login of its own (OpenVPN, OpenConnect): loaded only when selected or named by a rule, never chosen by Auto Select,
+    /// never tried again with a refused password. The core's `HasSession`.
+    var hasSession: Bool { isOpenVPN || isOpenConnect }
 }
 
 struct StoreSubscription: Equatable, Identifiable {

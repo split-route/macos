@@ -20,11 +20,21 @@ struct RuleSpec: Codable, Equatable, Hashable {
     var processPathRegex: [String] = []
     var applications: [String] = []
     var network: [String] = []
+    /// About the traffic itself, not where it goes: what the engine reads from the first bytes of a connection (bittorrent,
+    /// quic, stun, tls, http, ssh, rdp, ntp, dtls), the client behind it (chromium, safari, firefox, quic-go, unknown) and the
+    /// IP version (4, 6; 0 either). sing-box allows these in route rules only, so the core keeps them out of the rule-set.
+    var sniffedProtocol: [String] = []
+    var client: [String] = []
+    var ipVersion = 0
+
+    static let sniffedProtocols = ["bittorrent", "dtls", "http", "ntp", "quic", "rdp", "ssh", "stun", "tls"]
+    static let clients = ["chromium", "firefox", "quic-go", "safari", "unknown"]
 
     enum CodingKeys: String, CodingKey {
         case mode, invert, domain, domainSuffix = "domain_suffix", domainKeyword = "domain_keyword", domainRegex = "domain_regex",
              ipCIDR = "ip_cidr", port, portRange = "port_range", processName = "process_name", processPath = "process_path",
-             processPathRegex = "process_path_regex", applications, network
+             processPathRegex = "process_path_regex", applications, network,
+             sniffedProtocol = "protocol", client, ipVersion = "ip_version"
     }
 
     init() {}
@@ -45,6 +55,9 @@ struct RuleSpec: Codable, Equatable, Hashable {
         processPathRegex = try c.decodeIfPresent([String].self, forKey: .processPathRegex) ?? []
         applications = try c.decodeIfPresent([String].self, forKey: .applications) ?? []
         network = try c.decodeIfPresent([String].self, forKey: .network) ?? []
+        sniffedProtocol = try c.decodeIfPresent([String].self, forKey: .sniffedProtocol) ?? []
+        client = try c.decodeIfPresent([String].self, forKey: .client) ?? []
+        ipVersion = try c.decodeIfPresent(Int.self, forKey: .ipVersion) ?? 0
     }
 
     /// Only what is set, like the core's omitempty: the mode only when it is "and".
@@ -58,12 +71,14 @@ struct RuleSpec: Codable, Equatable, Hashable {
         if !port.isEmpty { try c.encode(port, forKey: .port) }
         try put(portRange, .portRange); try put(processName, .processName); try put(processPath, .processPath)
         try put(processPathRegex, .processPathRegex); try put(applications, .applications); try put(network, .network)
+        try put(sniffedProtocol, .sniffedProtocol); try put(client, .client)
+        if ipVersion != 0 { try c.encode(ipVersion, forKey: .ipVersion) }
     }
 
     var isEmpty: Bool {
         domain.isEmpty && domainSuffix.isEmpty && domainKeyword.isEmpty && domainRegex.isEmpty && ipCIDR.isEmpty && port.isEmpty
             && portRange.isEmpty && processName.isEmpty && processPath.isEmpty && processPathRegex.isEmpty && applications.isEmpty
-            && network.isEmpty
+            && network.isEmpty && sniffedProtocol.isEmpty && client.isEmpty && ipVersion == 0
     }
 
     /// Plain list lines (a file the user picked: domains, addresses, and the typed forms v2fly lists use) as fields.

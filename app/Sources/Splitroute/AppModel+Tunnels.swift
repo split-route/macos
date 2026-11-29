@@ -37,8 +37,14 @@ extension AppModel {
     /// keeps asking isn't hammered.
     func supplyTunnelCredentials() async {
         guard let link else { return }
+        // A sign-in the server refused is never sent again: it is marked here as soon as the failure is seen, so the next snapshot
+        // leaves it out, whichever screen the person is on.
+        for t in tunnels where t.hasSession && t.state == .failed && Self.credentialsRefused(t.error) { credentialsRefused.insert(t.rowID) }
         for t in tunnels where t.state == .needsAuth {
             if credentialsRefused.contains(t.rowID) { continue } // the server refused them: ask, don't re-send
+            // OpenConnect asks for more than a user name and a password only when it wants something this can't give (a one-time
+            // code): answering again would send the same ones for nothing.
+            if t.protocolName == "openconnect" { continue }
             if let last = tunnelSupplied[t.rowID], Date().timeIntervalSince(last) < 60 { continue }
             tunnelSupplied[t.rowID] = Date()
             guard let s = sessionSecrets[t.rowID] ?? SavedCredentials.load(t.rowID), !(s.username.isEmpty && s.password.isEmpty) else { continue }
@@ -108,7 +114,7 @@ extension AppModel {
             if data != nil { _ = try FileManager.default.replaceItemAt(files.tunnelFile(st), withItemAt: staged) }
             located = (source != nil && source?.remotes != st.remotes) || (st.isOpenVPN && st.serverOverride != spec)
         } catch { return error.localizedDescription }
-        if t.protocolName != "openvpn" {
+        if !t.hasSession {
             link?.retry(t.coreID) // a server that failed on its old options is tried again with the new ones
             await changed()
         } else if connect {
@@ -126,7 +132,7 @@ extension AppModel {
     /// Credentials for a tunnel that is running and asks for them (a challenge), or that waits for them.
     func answerCredentials(_ t: Tunnel, secrets: TunnelSecrets, remember: Bool) async {
         keep(secrets, for: t, remember: remember)
-        if t.state == .needsAuth, link?.sentCredentials.contains(t.rowID) == true {
+        if t.state == .needsAuth, t.protocolName != "openconnect", link?.sentCredentials.contains(t.rowID) == true {
             try? await ServiceClient.answer(t.coreID, username: secrets.username, password: secrets.password)
         } else {
             await changed()
@@ -240,7 +246,7 @@ extension AppModel {
 
     static func credentialsRefused(_ error: String?) -> Bool {
         guard let e = error else { return false }
-        return e.contains("username or password") || e.contains("key password")
+        return e.contains("username or password") || e.contains("key password") || e.lowercased().contains("authentication failed")
     }
 
     // MARK: Connectivity test
@@ -303,7 +309,7 @@ extension AppModel {
         else { for t in all { testResults[t.name] = nil } }
         if one == nil { for n in names { pingRank[n] = nil } } // the order goes back while its test runs
         let (method, timeout) = (Self.testOptions.method, Self.testOptions.timeout)
-        let isOpenVPN = Dictionary(uniqueKeysWithValues: all.map { ($0.coreID, $0.isOpenVPN) })
+        let isOpenVPN = Dictionary(uniqueKeysWithValues: all.map { ($0.coreID, $0.hasSession) })
         let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.coreID, $0.name) })
         // TCP and ping time the server itself, outside the tunnel: no engine, no sessions, nothing to switch on.
         let direct = method != .connect
@@ -321,7 +327,7 @@ extension AppModel {
             // Only an OpenVPN server needs loading for a test (a session of its own; the proxies are always loaded). Loading
             // them opens a session for every OpenVPN server, so a test of a proxy server never does it: the others would
             // show "Needs sign-in" for no reason.
-            let openVPN = all.filter(\.isOpenVPN)
+            let openVPN = all.filter(\.hasSession)
             if !openVPN.isEmpty {
                 loadAllUsers += 1
                 loadedAll = true
@@ -560,6 +566,7 @@ extension AppModel {
             let data = try enc.encode(n.options)
             var t = StoreTunnel(id: 0, name: n.name, kind: n.protocol, sha: AppFiles.sha256(data), remotes: [n.server])
             t.warning = n.warning ?? ""
+            t.needsAuth = n.protocol == "openconnect" // asks for a sign-in when it connects; a server that needs none is edited later
             rows.append(t)
             datas.append(data)
         }
@@ -864,6 +871,7 @@ extension Tunnel {
     var protocolLabel: String {
         switch protocolName {
         case "openvpn": return "OpenVPN"
+        case "openconnect": return "OpenConnect"
         case "vless": return "VLESS"
         case "vmess": return "VMess"
         case "trojan": return "Trojan"

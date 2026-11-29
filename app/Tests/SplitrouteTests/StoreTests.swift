@@ -302,6 +302,27 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(RuleSpec.self, from: Data(#"{"domain":["a.com"]}"#.utf8)).mode, "or", "no mode is or")
     }
 
+    /// The fields about the traffic (protocol, client, IP version) use the core's names, count as values, and survive the database.
+    func testRuleSpecTrafficFieldsUseTheCoresNamesAndCountAsValues() throws {
+        var r = RuleSpec()
+        XCTAssertTrue(r.isEmpty)
+        r.sniffedProtocol = ["bittorrent"]
+        XCTAssertFalse(r.isEmpty, "a rule of only a protocol has a value")
+        r.client = ["chromium"]; r.ipVersion = 6
+        let e = JSONEncoder(); e.outputFormatting = .sortedKeys
+        let json = String(decoding: try e.encode(r), as: UTF8.self)
+        XCTAssertEqual(json, #"{"client":["chromium"],"ip_version":6,"protocol":["bittorrent"]}"#)
+        let back = try JSONDecoder().decode(RuleSpec.self, from: Data(json.utf8))
+        XCTAssertEqual(back, r)
+        var only = RuleSpec(); only.ipVersion = 4
+        XCTAssertFalse(only.isEmpty)
+        XCTAssertTrue(String(decoding: try e.encode(RuleSpec()), as: UTF8.self) == "{}", "unset fields are not written")
+        // A list made of them is stored and read back by the store.
+        let s = try newStore()
+        try s.update { c in try c.creating("No torrents", .block).settingRules("No torrents", r) }
+        XCTAssertEqual(try s.config().lists.first { $0.name == "No torrents" }?.rules, r)
+    }
+
     /// A rule-set kept as it was imported lives in the database untouched, and a changed address drops it.
     func testARuleSetIsKeptAsItIsAndDroppedWithItsAddress() throws {
         let s = try newStore()
@@ -475,6 +496,22 @@ final class StoreTests: XCTestCase {
         let (match, used) = AppModel.match(rows, to: existing)
         XCTAssertEqual(match, [0, 1, 2, nil], "by name, by the suffix an import adds, by identical options")
         XCTAssertEqual(used, [true, true, true])
+    }
+
+    @MainActor func testChangingAServerToOpenConnectStoresItAsNeedingASignIn() throws {
+        let s = try newStore()
+        let a = String(repeating: "a", count: 64), b = String(repeating: "b", count: 64), c = String(repeating: "c", count: 64)
+        let t = try s.addTunnels([tunnel("A", sha: a)]).tunnels[0]
+        XCTAssertFalse(try XCTUnwrap(try s.tunnels().first).needsAuth)
+        try s.updateTunnel(t.id, name: "A", kind: "openconnect", source: (b, ["vpn.example.com:443"], ""))
+        var e = try XCTUnwrap(try s.tunnels().first)
+        XCTAssertEqual(e.kind, "openconnect")
+        XCTAssertTrue(e.needsAuth, "it asks for a sign-in when it connects")
+        XCTAssertTrue(e.hasSession)
+        try s.updateTunnel(t.id, name: "A", kind: "vless", source: (c, ["a.example.com:443"], ""))
+        e = try XCTUnwrap(try s.tunnels().first)
+        XCTAssertFalse(e.needsAuth)
+        XCTAssertFalse(e.hasSession)
     }
 
     @MainActor func testAnEditedSubscriptionServerKeepsItsOriginAndTheEditSurvivesAnUpdate() throws {

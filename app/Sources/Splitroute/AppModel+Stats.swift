@@ -47,7 +47,7 @@ extension AppModel {
     func runLatencyIfDue(now: Bool = false) {
         guard health == .active, let t = selectedTunnel, let since = connectedSince, !testing, !smartChecking else { return }
         let name = t.name
-        latency.runIfDue(coreID: t.coreID, server: name, openVPN: t.protocolName == "openvpn", connectedSince: since, force: now) { [weak self] in
+        latency.runIfDue(coreID: t.coreID, server: name, openVPN: t.hasSession, connectedSince: since, force: now) { [weak self] in
             self?.health == .active && self?.selectedTunnel?.name == name
         }
     }

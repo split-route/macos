@@ -45,8 +45,9 @@ type hostList struct {
 	ID, Name string
 	Action   rules.Action
 	Tunnel   string
-	Programs bool // the list names applications or processes: the engine must look up which program owns a connection
-	Binary   bool // the list is a binary rule-set, not entries
+	Programs bool             // the list names applications or processes: the engine must look up which program owns a connection
+	Binary   bool             // the list is a binary rule-set, not entries
+	Match    *core.RouteMatch // the route rule's own conditions (sniffed protocol, client, IP version); nil for most lists
 }
 
 // wantedTunnel is a tunnel the user asked to have connected. Its options hold
@@ -577,7 +578,7 @@ func (h *host) buildLocked() core.Config {
 		}
 	}
 	for _, l := range h.lists {
-		cl := core.List{ID: l.ID, Name: l.Name, Action: l.Action, Programs: l.Programs, Binary: l.Binary}
+		cl := core.List{ID: l.ID, Name: l.Name, Action: l.Action, Programs: l.Programs, Binary: l.Binary, Match: l.Match}
 		if l.Action == rules.Tunnel && l.Tunnel != "" {
 			if id, ok := byName[strings.ToLower(l.Tunnel)]; ok {
 				cl.Tunnel = id
@@ -733,7 +734,7 @@ func (h *host) test(ids []string, o api.TestOptions) map[string]api.TestResult {
 	loaded := map[string]string{} // tunnel ID → the address to request
 	for _, w := range h.wanted {
 		loaded[w.id] = testURL
-		if w.protocol == "openvpn" {
+		if core.HasSession(w.protocol) {
 			loaded[w.id] = testURLOpenVPN
 		}
 		if o.URL != "" { // validated by the API: https only

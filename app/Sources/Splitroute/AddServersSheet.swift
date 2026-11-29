@@ -50,7 +50,10 @@ struct AddServersSheet: View {
     @FocusState private var editing: Bool
 
     private static let maxFile = 4 << 20
-    private static let contentHeight: CGFloat = 440
+    /// Small on the first three tabs, taller only on Manual (the full editor).
+    private static let compactHeight: CGFloat = 340
+    private static let manualHeight: CGFloat = 440
+    private var contentHeight: CGFloat { tab == .manual ? Self.manualHeight : Self.compactHeight }
 
     /// The initial text and result are for the debug snapshots; the app opens the sheet empty.
     init(openProfile: @escaping (URL?) -> Void, text: String = "", result: AddResult? = nil) {
@@ -96,21 +99,22 @@ struct AddServersSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header.padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 18)
-            // The tab bar stays in the layout (hidden while working and on the result) and the content has one height, so
-            // the dialog is the same size on every tab and in every state: it never jumps between them.
+            // The tab bar stays in the layout (hidden while working and on the result); the content height depends only on
+            // the tab, so the dialog doesn't change size while working or on the result.
             let showsTabs = result == nil
             SheetTabs(options: AddServerTab.allCases, selection: $tab).frame(maxWidth: 440).frame(maxWidth: .infinity).padding(.bottom, 12)
                 .opacity(showsTabs ? 1 : 0).allowsHitTesting(showsTabs && !working).accessibilityHidden(!showsTabs)
             Group {
                 if let result { resultView(result) } else { content.disabled(working) }
             }
-            .frame(height: Self.contentHeight, alignment: .top)
+            .frame(height: contentHeight, alignment: .top)
             Hairline()
             footer.padding(.horizontal, 22).padding(.vertical, 14)
         }
         .frame(width: 620)
         .font(TypeScale.body)
         .foregroundStyle(Palette.ink.color)
+        .animation(.easeOut(duration: 0.18), value: tab)
         .onChange(of: tab) { _, _ in error = nil }
         .sheet(item: $failure) { FailureSheet(notice: $0).blurSheet() }
         .fileImporter(isPresented: $choosingImage, allowedContentTypes: [.image]) { r in
@@ -165,7 +169,7 @@ struct AddServersSheet: View {
     @ViewBuilder private var content: some View {
         switch tab {
         case .manual:
-            ServerEditor(name: $manualName, kind: $manualKind, draft: $manualDraft, jsonError: $manualJSONError, height: Self.contentHeight, pinsTabs: false) { EmptyView() }
+            ServerEditor(name: $manualName, kind: $manualKind, draft: $manualDraft, jsonError: $manualJSONError, height: contentHeight, pinsTabs: false) { EmptyView() }
         default:
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -177,7 +181,7 @@ struct AddServersSheet: View {
                 }
                 .padding(.horizontal, 22).padding(.bottom, 16)
             }
-            .frame(height: Self.contentHeight)
+            .frame(height: contentHeight)
         }
     }
 
@@ -200,7 +204,7 @@ struct AddServersSheet: View {
                         .lineSpacing(5).padding(.horizontal, 13).padding(.vertical, 16).allowsHitTesting(false)
                 }
             }
-            .frame(height: 220)
+            .frame(height: 180)
             .background(pasteDropping ? Accent.color.opacity(0.10) : Flat.card, in: RoundedRectangle(cornerRadius: Flat.cardRadius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Flat.cardRadius, style: .continuous)
                 .stroke(editing ? Accent.color.opacity(0.9) : Flat.cardEdge, lineWidth: editing ? 1.5 : 0.5))

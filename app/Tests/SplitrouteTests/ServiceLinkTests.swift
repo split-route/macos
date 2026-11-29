@@ -112,6 +112,36 @@ final class ServiceLinkTests: XCTestCase {
         XCTAssertEqual(Set(link.problems.keys), [a.coreID, b.coreID])
     }
 
+    /// OpenConnect is a login session whose options hold no sign-in: the snapshot carries the user name and password beside them.
+    func testOpenConnectSignInTravelsBesideItsOptionsAndOnlyWhenKept() throws {
+        let (s, files, link) = try make()
+        let oc = try add(s, files, "Office", kind: "openconnect", source: #"{"type":"openconnect","server":"vpn.example.com","flavor":"gp"}"#, needsAuth: true)
+        link.credentials = { $0 == oc.id ? TunnelSecrets(username: "alice", password: "pw", keyPassword: "") : nil }
+        var snap = try link.snapshot()
+        XCTAssertEqual(snap.tunnels[0].protocol, "openconnect")
+        XCTAssertEqual(snap.tunnels[0].username, "alice")
+        XCTAssertEqual(snap.tunnels[0].password, "pw")
+        XCTAssertNil(snap.tunnels[0].profile)
+        XCTAssertEqual(link.sentCredentials, [oc.id])
+        let saved = String(decoding: try files.tunnelSource(try XCTUnwrap(try s.tunnels().first)), as: UTF8.self)
+        XCTAssertFalse(saved.contains("pw"), "the saved options never hold the sign-in")
+        link.credentials = { _ in nil } // refused by the server: not sent again
+        snap = try link.snapshot()
+        XCTAssertNil(snap.tunnels[0].username)
+        XCTAssertNil(snap.tunnels[0].password)
+    }
+
+    func testARefusedSignInIsRecognizedInEveryWording() {
+        for e in ["username or password refused by the server: Login failed", "username or password is wrong", "authentication failed: bad credentials",
+                  "the key password is wrong"] {
+            XCTAssertTrue(AppModel.credentialsRefused(e), e)
+        }
+        for e in ["dial tcp: i/o timeout", "this server asks for a browser sign-in (single sign-on), which isn't supported yet", ""] {
+            XCTAssertFalse(AppModel.credentialsRefused(e), e)
+        }
+        XCTAssertFalse(AppModel.credentialsRefused(nil))
+    }
+
     func testRefusedCredentialsAreNotResent() throws {
         let (s, files, link) = try make()
         _ = try add(s, files, "Work", kind: "openvpn", source: "client\n", needsAuth: true)

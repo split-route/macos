@@ -785,3 +785,118 @@ func TestConnectedSinceFollowsTheSwitchNotTheEngine(t *testing.T) {
 		t.Error("still connected since a time after the switch went off")
 	}
 }
+
+func openConnect(id, name string) api.TunnelSpec {
+	return api.TunnelSpec{ID: id, Name: name, Protocol: api.ProtocolOpenConnect, NeedsAuth: true,
+		Options: json.RawMessage(`{"type":"openconnect","server":"vpn.example.com","flavor":"anyconnect"}`)}
+}
+
+// An OpenConnect tunnel is a login of its own: loaded only when selected or named by a list, like OpenVPN, never because it exists.
+func TestDesiredTunnelsLoadsASessionOnlyWhenWanted(t *testing.T) {
+	ts := []api.TunnelSpec{openConnect("t1", "Office"), openConnect("t2", "Lab"), openConnect("t3", "Spare"), ovpn("t4", "Work"), proxy("t5", "Alpha")}
+	got := desiredTunnels(ts, "t1", []api.ListSpec{{Name: "l", Action: rules.Tunnel, Tunnel: "lab"}}, api.FinalSpec{}, false)
+	for id, want := range map[string]bool{"t1": true, "t2": true, "t3": false, "t4": false, "t5": true} {
+		if got[id] != want {
+			t.Errorf("%s: %v, want %v", id, got[id], want)
+		}
+	}
+	if all := desiredTunnels(ts, "", nil, api.FinalSpec{}, true); len(all) != len(ts) {
+		t.Errorf("a connectivity test loads every tunnel: %v", all)
+	}
+}
+
+func TestOpenConnectWaitsForTheSignIn(t *testing.T) {
+	oc := openConnect("t1", "Office")
+	if !lacksCredentials(oc) {
+		t.Error("a tunnel that needs a sign-in and has none must wait")
+	}
+	oc.Username, oc.Password = "ali", "pw"
+	if lacksCredentials(oc) {
+		t.Error("a tunnel with a sign-in must not wait")
+	}
+	oc.Username, oc.Password, oc.NeedsAuth = "", "", false
+	if lacksCredentials(oc) {
+		t.Error("a tunnel that needs no sign-in (a certificate) must not wait")
+	}
+}
+
+// The sign-in goes into the engine's options in memory; the saved options never hold it, and a different password is a
+// different tunnel to the host (so the host reconnects once with it, and never again with the same one).
+func TestOpenConnectOptionsCarryTheSignInOnlyInMemory(t *testing.T) {
+	oc := openConnect("t1", "Office")
+	oc.Username, oc.Password = "ali", "pw"
+	raw, err := options(oc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o map[string]any
+	if err := json.Unmarshal(raw, &o); err != nil || o["username"] != "ali" || o["password"] != "pw" || o["server"] != "vpn.example.com" {
+		t.Errorf("options = %s, %v", raw, err)
+	}
+	if strings.Contains(string(oc.Options), "pw") {
+		t.Error("the saved options must not change")
+	}
+	stored := oc
+	stored.Options = json.RawMessage(`{"type":"openconnect","server":"vpn.example.com","password":"saved"}`)
+	if _, err := options(stored); err == nil {
+		t.Error("saved options holding a password must be refused")
+	}
+	for name, bad := range map[string]string{
+		"helper":  `{"type":"openconnect","server":"vpn.example.com","csd":{"wrapper_path":"/bin/sh"}}`,
+		"cookie":  `{"type":"openconnect","server":"vpn.example.com","cookie":"x"}`,
+		"browser": `{"type":"openconnect","server":"vpn.example.com","token":{"mode":"oidc"}}`,
+	} {
+		b := oc
+		b.Options = json.RawMessage(bad)
+		if _, err := options(b); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	other := oc
+	other.Password = "pw2"
+	if fingerprint(oc) == fingerprint(other) {
+		t.Error("a new password must make a new fingerprint")
+	}
+}
+
+// A rule of only route-level fields (sniffed protocol, client, IP version) has no rule-set file: the route rule holds it.
+func TestApplyRuleWithOnlyRouteLevelFields(t *testing.T) {
+	a, _ := testApp(t)
+	s := api.Snapshot{ListsOn: true}
+	s.Lists = []api.ListSpec{
+		{Name: "no torrents", Action: rules.Block, Format: api.FormatRules, Rules: &core.RuleSpec{Protocol: []string{"bittorrent"}}},
+		{Name: "mixed", Action: rules.Direct, Format: api.FormatRules, Rules: &core.RuleSpec{Domain: []string{"example.com"}, Protocol: []string{"tls"}, Mode: "and"}},
+	}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	hl := a.host.listsCopy()
+	byName := map[string]hostList{}
+	for _, l := range hl {
+		byName[l.Name] = l
+	}
+	nt, mixed := byName["no torrents"], byName["mixed"]
+	if nt.Match == nil || nt.Binary || len(nt.Match.Protocol) != 1 || nt.Match.HasSet {
+		t.Errorf("a protocol-only list = %+v", nt)
+	}
+	if mixed.Match == nil || !mixed.Binary || !mixed.Match.And || !mixed.Match.HasSet {
+		t.Errorf("a mixed list = %+v", mixed)
+	}
+	dir := ruleset.Dir(a.host.workDir)
+	if _, err := os.Stat(filepath.Join(dir, listID("no torrents")+".srs")); err == nil {
+		t.Error("a protocol-only list must not have a rule-set file")
+	}
+	if _, err := os.Stat(filepath.Join(dir, listID("mixed")+".srs")); err != nil {
+		t.Errorf("a mixed list keeps its rule-set file: %v", err)
+	}
+	s.Lists[0].Rules = &core.RuleSpec{Protocol: []string{"gopher"}}
+	if err := a.Apply(s); err == nil {
+		t.Error("an unknown protocol was accepted")
+	}
+	if err := a.CheckRules(core.RuleSpec{IPVersion: 6}); err != nil {
+		t.Errorf("a route-level rule is valid to check: %v", err)
+	}
+	if err := a.CheckRules(core.RuleSpec{IPVersion: 7}); err == nil {
+		t.Error("ip version 7 was accepted")
+	}
+}

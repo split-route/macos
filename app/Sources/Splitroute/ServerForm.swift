@@ -195,7 +195,7 @@ enum ServerForm {
     private static var packetEncoding: Field { Field(title: "Packet encoding", path: ["packet_encoding"], kind: c([("", "None"), ("xudp", "xudp"), ("packetaddr", "packetaddr")]), advanced: true) }
 
     /// Every protocol the dialog edits, in the order the Type menu lists them.
-    static let order = ["vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "anytls", "hysteria", "socks", "http", "ssh", "snell", "wireguard"]
+    static let order = ["vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "anytls", "hysteria", "socks", "http", "ssh", "snell", "wireguard", "openconnect"]
     static let kinds = Set(order)
     /// TLS is part of the protocol: there is no switch for it.
     private static let alwaysTLS: Set<String> = ["hysteria2", "tuic", "anytls", "hysteria"]
@@ -213,6 +213,8 @@ enum ServerForm {
         var main: [Field] = []
         if kind == "wireguard" {
             main = wireguard()
+        } else if kind == "openconnect" {
+            main = openConnect()
         } else {
             main = [
                 Field(title: "Address", path: ["server"], kind: .text, placeholder: "example.com"),
@@ -371,6 +373,24 @@ enum ServerForm {
         ]
     }
 
+    /// OpenConnect (AnyConnect, GlobalProtect, Fortinet, F5, Pulse, NetScaler): the server is an https address with its port in it.
+    /// The user name and password are not here: they are asked for when the server connects, never saved with its options.
+    private static func openConnect() -> [Field] {
+        [
+            Field(title: "Server", path: ["server"], kind: .text, placeholder: "vpn.example.com", hint: "An https address; add :port when it isn't 443."),
+            Field(title: "VPN family", path: ["flavor"], kind: c([("", "Cisco AnyConnect"), ("gp", "GlobalProtect"), ("fortinet", "Fortinet"), ("f5", "F5"), ("pulse", "Pulse / Ivanti"), ("nc", "Juniper Network Connect")])),
+            Field(title: "Group", path: ["auth_group"], kind: .text, placeholder: "Optional", optional: true),
+            Field(title: "Allow insecure certificate", path: ["tls", "insecure"], kind: .toggle,
+                  hint: "Skips the certificate check. Anyone on the path can read the traffic.", advanced: true),
+            Field(title: "Without UDP", path: ["no_udp"], kind: .toggle, hint: "Carries traffic over the TCP connection only.", advanced: true),
+            Field(title: "MTU", path: ["mtu"], kind: .stepper(range: 576...9000, start: 1400), advanced: true),
+            Field(title: "Dead peer detection", path: ["dpd_interval"], kind: .text, placeholder: "30s", advanced: true),
+            Field(title: "Reconnect for", path: ["reconnect_timeout"], kind: .text, placeholder: "1m", advanced: true),
+            Field(title: "User agent", path: ["user_agent"], kind: .text, placeholder: "Default", advanced: true),
+            Field(title: "Reported OS", path: ["reported_os"], kind: withDefault(["linux", "linux-64", "win", "mac-intel", "android", "apple-ios"]), advanced: true),
+        ]
+    }
+
     /// TLS: the switch (when the protocol has one), the names, the fingerprint and Reality, then every other setting.
     private static func tls(_ kind: String) -> [Field] {
         let hasReality = ["vless", "vmess", "trojan"].contains(kind)
@@ -499,6 +519,7 @@ enum ServerForm {
     static func converted(_ o: Options, to kind: String) -> Options {
         var o = o
         // WireGuard names its server as a peer, the others as `server` and `server_port`.
+        if kind == "openconnect" { o.removeValue(forKey: "server_port") } // the port is part of its address
         if kind == "wireguard", let host = value(o, ["server"]) as? String, o["peers"] == nil {
             set(&o, ["peers", "0", "address"], host)
             if let port = value(o, ["server_port"]) as? Int { set(&o, ["peers", "0", "port"], port) }
@@ -508,7 +529,8 @@ enum ServerForm {
         }
         let fields = sections(kind).flatMap(\.fields)
         var top = Set(fields.compactMap(\.path.first)).union(["type"])
-        if kind != "wireguard" { top.formUnion(["server", "server_port"]) }
+        if kind != "wireguard" { top.insert("server") }
+        if kind != "wireguard" && kind != "openconnect" { top.insert("server_port") }
         let tlsKeys = Set(fields.filter { $0.path.first == "tls" && $0.path.count > 1 }.map { $0.path[1] })
         var out = o.filter { top.contains($0.key) }
         out["type"] = kind
@@ -528,6 +550,7 @@ enum ServerForm {
             set(&o, ["peers", "0", "port"], 51820)
             return o
         }
+        if kind == "openconnect" { return o } // no port: it is in the address
         o["server_port"] = ["socks": 1080, "http": 8080, "ssh": 22][kind] ?? 443
         if alwaysTLS.contains(kind) { set(&o, ["tls", "enabled"], true) } // the others start with no security: the person turns it on
         return o
@@ -543,6 +566,10 @@ enum ServerForm {
             if string(o, ["peers", "0", "address"]).trimmingCharacters(in: .whitespaces).isEmpty { return "The peer's address is empty." }
             guard let port = value(o, ["peers", "0", "port"]) as? Int, (1...65535).contains(port) else { return "The peer's port must be a number from 1 to 65535." }
             if string(o, ["peers", "0", "public_key"]).isEmpty { return "The peer's public key is empty." }
+        } else if kind == "openconnect" {
+            let server = string(o, ["server"]).trimmingCharacters(in: .whitespaces)
+            if server.isEmpty { return "The address is empty." }
+            if server.lowercased().hasPrefix("http://") { return "The address must be https." }
         } else {
             if string(o, ["server"]).trimmingCharacters(in: .whitespaces).isEmpty { return "The address is empty." }
             guard let port = value(o, ["server_port"]) as? Int, (1...65535).contains(port) else { return "The port must be a number from 1 to 65535." }
@@ -579,7 +606,7 @@ enum ServerForm {
     static func wrapped(_ o: Options) throws -> String {
         var item = o
         item["tag"] = "edit"
-        let key = (o["type"] as? String) == "wireguard" ? "endpoints" : "outbounds"
+        let key = ["wireguard", "openconnect"].contains(o["type"] as? String ?? "") ? "endpoints" : "outbounds"
         let data = try JSONSerialization.data(withJSONObject: [key: [item]], options: [.sortedKeys, .withoutEscapingSlashes])
         return String(decoding: data, as: UTF8.self)
     }

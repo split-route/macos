@@ -107,14 +107,6 @@ struct MenuPopover: View {
                     Task { if let t = model.tunnels.first(where: { $0.name == n }), await model.selectTunnel(t) { openApp(.tunnels) } }
                 }
                 .accessibilityLabel("Server")
-                Button { Task { await model.testConnectivity() } } label: {
-                    Group {
-                        if model.testingAll { ProgressView().controlSize(.small) } else { Image(systemName: "waveform.path.ecg").font(.system(size: 11, weight: .semibold)) }
-                    }
-                    .foregroundStyle(Palette.ink.color).roundGlass(26)
-                }
-                .buttonStyle(.plain).disabled(!model.canTest(model.tunnels) || names.isEmpty)
-                .help("Test every server's latency").accessibilityLabel("Test servers")
             }
         }
     }

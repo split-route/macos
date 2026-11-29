@@ -128,6 +128,12 @@ final class AppModel: ObservableObject {
             l.credentials = { [weak self] id in
                 guard let self else { return nil }
                 if self.credentialsRefused.contains(id) { return nil }
+                // A session tunnel the service reports failed because the server refused the sign-in: refused from now on, before
+                // any snapshot (a toggle, a setting, a retry) can send the same password again.
+                if let t = self.tunnels.first(where: { $0.rowID == id }), t.hasSession, t.state == .failed, Self.credentialsRefused(t.error) {
+                    self.credentialsRefused.insert(id)
+                    return nil
+                }
                 return self.sessionSecrets[id] ?? SavedCredentials.load(id)
             }
             SavedCredentials.migrateNamedFiles(try s.tunnels(), files: files)
@@ -180,7 +186,7 @@ final class AppModel: ObservableObject {
     nonisolated static func isUp(_ t: Tunnel, engineRunning: Bool) -> Bool {
         switch t.state {
         case .connected, .ready: return true
-        case .disconnected: return engineRunning && t.protocolName != "openvpn"
+        case .disconnected: return engineRunning && !t.hasSession
         default: return false // connecting, needs sign-in, failed
         }
     }
