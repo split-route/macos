@@ -45,6 +45,8 @@ struct AddServersSheet: View {
     @State private var working = false
     @State private var error: String?
     @State private var result: AddResult?
+    /// Why an add failed or found nothing: a dialog, not a page in this one.
+    @State private var failure: FailureNotice?
     @FocusState private var editing: Bool
 
     private static let maxFile = 4 << 20
@@ -66,7 +68,7 @@ struct AddServersSheet: View {
     private var canAdd: Bool {
         if working { return false }
         switch tab {
-        case .paste: return !pasted.isEmpty && !pastedAddress
+        case .paste: return !pasted.isEmpty && !(pastedAddress && pasted.hasPrefix("http://"))
         case .subscription: return subTrimmed.hasPrefix("https://") && subOptions.problem == nil
         case .file: return isProfile || fileText != nil
         case .manual: return manualJSONError == nil
@@ -75,7 +77,8 @@ struct AddServersSheet: View {
 
     private var primaryTitle: String {
         switch tab {
-        case .paste, .file: return isProfile ? "Continue" : "Add"
+        case .paste: return pastedAddress ? "Download and add" : "Add"
+        case .file: return isProfile ? "Continue" : "Add"
         case .subscription: return "Download and add"
         case .manual: return "Add server"
         }
@@ -95,21 +98,11 @@ struct AddServersSheet: View {
             header.padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 18)
             // The tab bar stays in the layout (hidden while working and on the result) and the content has one height, so
             // the dialog is the same size on every tab and in every state: it never jumps between them.
-            let showsTabs = result == nil && !working
+            let showsTabs = result == nil
             SheetTabs(options: AddServerTab.allCases, selection: $tab).frame(maxWidth: 440).frame(maxWidth: .infinity).padding(.bottom, 12)
-                .opacity(showsTabs ? 1 : 0).allowsHitTesting(showsTabs).accessibilityHidden(!showsTabs)
+                .opacity(showsTabs ? 1 : 0).allowsHitTesting(showsTabs && !working).accessibilityHidden(!showsTabs)
             Group {
-                if let result {
-                    resultView(result)
-                } else if working {
-                    HStack(spacing: 12) {
-                        ProgressView().controlSize(.small)
-                        Text(tab == .subscription ? "Downloading the subscription…" : "Adding servers…")
-                    }
-                    .frame(maxWidth: .infinity)
-                } else {
-                    content
-                }
+                if let result { resultView(result) } else { content.disabled(working) }
             }
             .frame(height: Self.contentHeight, alignment: .top)
             Hairline()
@@ -119,6 +112,7 @@ struct AddServersSheet: View {
         .font(TypeScale.body)
         .foregroundStyle(Palette.ink.color)
         .onChange(of: tab) { _, _ in error = nil }
+        .sheet(item: $failure) { FailureSheet(notice: $0).blurSheet() }
         .fileImporter(isPresented: $choosingImage, allowedContentTypes: [.image]) { r in
             if case .success(let u) = r { addQR(from: { QRReader.payloads(from: u) }) }
         }
@@ -152,13 +146,15 @@ struct AddServersSheet: View {
             if let error { NoteLine(.error, error) }
             HStack(spacing: 10) {
                 Spacer()
-                if let result {
-                    if result.added == 0 { Button("Back") { self.result = nil }.buttonStyle(OutlineButtonStyle()) }
+                if result != nil {
                     Button("Done") { dismiss() }.buttonStyle(SolidButtonStyle()).keyboardShortcut(.defaultAction)
                 } else {
                     Button("Cancel") { dismiss() }.buttonStyle(OutlineButtonStyle()).keyboardShortcut(.cancelAction)
-                    Button(primaryTitle) { primary() }
-                        .buttonStyle(SolidButtonStyle()).keyboardShortcut(.defaultAction).disabled(!canAdd)
+                    Button { primary() } label: {
+                        // The title stays (hidden) while the progress shows, so the button doesn't change size.
+                        Text(primaryTitle).opacity(working ? 0 : 1).overlay { if working { ProgressView().controlSize(.small) } }
+                    }
+                    .buttonStyle(SolidButtonStyle()).keyboardShortcut(.defaultAction).disabled(!canAdd)
                 }
             }
         }
@@ -213,22 +209,20 @@ struct AddServersSheet: View {
             .onDrop(of: [.fileURL, .url, .plainText], isTargeted: $pasteDropping) { providers in dropOnPaste(providers) }
             .onAppear { editing = true }
 
+            // What the text is, under the box.
+            if pastedAddress && pasted.hasPrefix("http://") {
+                NoteLine(.error, "Subscriptions must use https://, because the address carries your token.")
+            } else if let seen = Self.recognized(text) {
+                Label(seen, systemImage: "checkmark.circle.fill").font(TypeScale.secondary).foregroundStyle(Palette.success.color).padding(.horizontal, 4).transition(.opacity)
+            }
             HStack(spacing: 10) {
                 Button { pasteFromClipboard() } label: { Label("Paste from clipboard", systemImage: "doc.on.clipboard") }
                     .buttonStyle(OutlineButtonStyle())
                 Button { choosingImage = true } label: { Label("Scan QR image…", systemImage: "qrcode.viewfinder") }
                     .buttonStyle(OutlineButtonStyle())
-                if let seen = Self.recognized(text) {
-                    Label(seen, systemImage: "checkmark.circle.fill").font(TypeScale.secondary).foregroundStyle(Palette.success.color).transition(.opacity)
-                }
                 Spacer()
             }
             .animation(.easeOut(duration: 0.15), value: Self.recognized(text))
-            if pastedAddress {
-                NoteLine(.warning, "That is a subscription address: add it in the Subscription tab.")
-            } else {
-                DialogNote(text: "Share links (vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, anytls://), a list of them, or a sing-box or WireGuard configuration.", tucked: false)
-            }
         }
     }
 
@@ -269,6 +263,7 @@ struct AddServersSheet: View {
     private static func recognized(_ text: String) -> String? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.isEmpty { return nil }
+        if Fetch.looksLikeURL(t) { return "Looks like subscription url" }
         if t.contains("[Interface]") { return "A WireGuard configuration" }
         let schemes = ["vless://", "vmess://", "trojan://", "ss://", "hysteria2://", "hy2://", "tuic://", "anytls://"]
         let links = t.split(whereSeparator: \.isNewline).filter { l in schemes.contains { l.trimmingCharacters(in: .whitespaces).hasPrefix($0) } }.count
@@ -429,7 +424,9 @@ struct AddServersSheet: View {
         defer { working = false }
         switch tab {
         case .paste:
-            report(await model.addTunnels(text: pasted, url: nil, name: nil, allowAddress: false))
+            // An address pasted here is a subscription too, added under the name its address or provider gives.
+            report(pastedAddress ? await model.addTunnels(text: nil, url: pasted, name: nil)
+                                 : await model.addTunnels(text: pasted, url: nil, name: nil, allowAddress: false))
         case .subscription:
             report(await model.addTunnels(text: nil, url: subTrimmed, name: subName.trimmingCharacters(in: .whitespaces), options: subOptions))
         case .file:
@@ -444,8 +441,12 @@ struct AddServersSheet: View {
 
     private func report(_ r: Result<AddResult, Error>) {
         switch r {
-        case .success(let res): result = res
-        case .failure(let e): error = e.localizedDescription
+        case .success(let res):
+            if res.added > 0 { result = res; return }
+            let what = (tab == .subscription || (tab == .paste && pastedAddress)) ? "this subscription url" : tab == .file ? "this file" : "what you pasted"
+            failure = FailureNotice(title: "Nothing was added", message: "No valid link found in \(what).")
+        case .failure(let e):
+            failure = FailureNotice(title: "Couldn't add servers", message: e.localizedDescription)
         }
     }
 }
