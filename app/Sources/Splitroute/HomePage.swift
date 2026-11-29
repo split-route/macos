@@ -5,28 +5,72 @@ import SwiftUI
 /// The first page: the connection (a big switch, its state and time, the server, the address the world sees and the default
 /// route), the speed now with this session's totals, the Routing and Auto Select switches, and a latency test of the server.
 /// Nothing on it repeats on its own except Core Animation (`LayerMotion.swift`) and the figures that change once a second or less.
+/// A row of the server box that is a button: a light wash under the pointer, as on the Routing and Auto Select cards.
+private struct RowHover: ViewModifier {
+    var enabled = true
+    @State private var hover = false
+    func body(content: Content) -> some View {
+        content
+            .background(Color.white.opacity(hover && enabled ? 0.04 : 0))
+            .onHover { hover = $0 }
+            .animation(.easeOut(duration: 0.2), value: hover)
+    }
+}
+
+/// True while the connection is not up: every icon on Home is grey then.
+private struct HomeIdleKey: EnvironmentKey { static let defaultValue = false }
+private extension EnvironmentValues {
+    var homeIdle: Bool {
+        get { self[HomeIdleKey.self] }
+        set { self[HomeIdleKey.self] = newValue }
+    }
+}
+
 struct HomePage: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(Prefs.smartSelect) private var smartWanted = false
     /// Opens another page.
     let go: (Destination) -> Void
-    /// The content's width: side by side from `wideWidth` on, stacked below it (the default window is about 620 pt wide here).
+    /// The content's width: three columns from 630 pt on (the default window leaves about 636), stacked below it.
     @State private var width: CGFloat = 0
-    private var wide: Bool { width >= 860 }
+    private var wide: Bool { width >= 630 }
 
+    @Environment(\.pageScrollTarget) private var scrollTarget
+
+    /// The page's own sections.
+    private var sections: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            hero
+            lower
+        }
+        .environment(\.homeIdle, phase != .on)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    /// 32 pt above and below, the same, always. The page always scrolls (a window too short for it just scrolls, with the 32 pt
+    /// still at both ends); when it is shorter than the window, the sections are centered in the window's height, measured by a
+    /// reader around the scroll view, so it is the real viewport. (A "fits or scrolls" choice measured the sections at their ideal
+    /// width, took the three-column height for the stacked layout, and cut the page off at both ends instead of scrolling.)
     var body: some View {
-        PageScaffold("Home", titled: false) {
-            EmptyView()
-        } content: {
-            if !model.ready {
-                ServiceUnavailable()
-            } else {
-                VStack(alignment: .leading, spacing: 20) {
-                    hero
-                    lower
+        if !model.ready {
+            PageScaffold("Home", titled: false) { EmptyView() } content: { ServiceUnavailable() }
+        } else {
+            GeometryReader { geo in
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        sections
+                            .padding(.horizontal, Space.xl).padding(.vertical, 32)
+                            .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .center)
+                            .id(PageScrollTop.id)
+                    }
+                    .scrollIndicators(.never)
+                    .onChange(of: scrollTarget.wrappedValue) { _, t in
+                        guard t != nil else { return }
+                        withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(PageScrollTop.id, anchor: .top) }
+                        scrollTarget.wrappedValue = nil
+                    }
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             }
         }
     }
@@ -103,12 +147,12 @@ struct HomePage: View {
     private var hero: some View {
         let on = phase == .on
         // Side by side at every window size (the smallest leaves about 550 pt); a narrow window gets a smaller button and title.
-        return HStack(alignment: .center, spacing: wide ? 28 : 12) {
+        return HStack(alignment: .center, spacing: wide ? 22 : 12) {
             status.frame(maxWidth: .infinity, alignment: .leading)
             // The box gets its width first (on a narrow window just enough for an address and the copy icon); the title shrinks to fit.
-            details.frame(minWidth: wide ? 300 : 258, maxWidth: wide ? 380 : 258).layoutPriority(1)
+            details.frame(width: 250) // fixed; an address that is too long shrinks a little, then ends in "…".layoutPriority(1)
         }
-        .padding(wide ? 26 : 16)
+        .padding(wide ? 20 : 16)
         .background {
             RoundedRectangle(cornerRadius: Radius.hero, style: .continuous).fill(Glass.fill)
             RoundedRectangle(cornerRadius: Radius.hero, style: .continuous).fill(Palette.success.color.opacity(on ? 0.07 : 0))
@@ -122,12 +166,12 @@ struct HomePage: View {
     }
 
     private var status: some View {
-        HStack(spacing: wide ? 26 : 12) {
-            PowerButton(phase: phase, motion: !reduceMotion, size: wide ? 116 : 84, action: power)
+        HStack(spacing: wide ? 20 : 12) {
+            PowerButton(phase: phase, motion: !reduceMotion, size: wide ? 88 : 84, action: power)
                 .disabled(model.tunnels.isEmpty || (model.pending.contains("vpn") && !model.vpnOn))
             VStack(alignment: .leading, spacing: 10) {
                 StatusPill(text: pill.text, tone: pill.tone, blink: phase == .connecting && !reduceMotion)
-                Text(title).font(.custom(Fonts.family, size: wide ? 38 : 30).weight(.bold)).tracking(-1).foregroundStyle(Palette.ink.color)
+                Text(title).font(.custom(Fonts.family, size: wide ? 30 : 28).weight(.bold)).tracking(-1).foregroundStyle(Palette.ink.color)
                     .lineLimit(1).minimumScaleFactor(0.7)
                     .contentTransition(.opacity).animation(.easeOut(duration: 0.2), value: title)
                 // Off or connecting: nothing here. Connected: the clock and the protocol slide in; failed: the error and Retry.
@@ -160,29 +204,61 @@ struct HomePage: View {
         }
     }
 
+    @State private var copiedIP = false
+    @State private var hoverIP = false
+
+    private func copyIP(_ ip: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(ip, forType: .string)
+        copiedIP = true
+        Task { try? await Task.sleep(nanoseconds: 1_500_000_000); copiedIP = false }
+    }
+
     private var details: some View {
         VStack(spacing: 0) {
-            DetailRow(label: "Server", value: model.selectedTunnel?.name ?? "None selected", mono: false,
-                      badge: model.selectedTunnel.flatMap { Flags.prefix(name: $0.name, country: $0.country) }, tone: Palette.success) {
-                Button { go(.tunnels) } label: {
-                    HStack(spacing: 3) { Text("Change"); Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)) }
-                        .font(.custom(Fonts.family, size: 13).weight(.medium)).foregroundStyle(Accent.color)
-                        .padding(.horizontal, 10).padding(.vertical, 8).contentShape(Rectangle())
+            // The whole row opens the Servers page; the chevron says so (no "Change" label: the name gets the room).
+            Button { go(.tunnels) } label: {
+                DetailRow(label: "Server", value: model.selectedTunnel?.name ?? "None selected", mono: false,
+                          badge: model.selectedTunnel.flatMap { Flags.prefix(name: $0.name, country: $0.country) }, tone: Palette.success) {
+                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.inkSecondary.color.opacity(0.6)).accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .modifier(RowHover())
+            .accessibilityHint("Opens Servers")
             Hairline()
-            DetailRow(label: "Exit IP address", value: ipText, mono: phase == .on && model.exitInfo != nil,
-                      badge: phase == .on ? model.exitInfo?.code.map(Flags.emoji(code:)) : nil, tone: Accent.tone) {
-                if phase == .on, let ip = model.exitInfo?.ip { CopyButton(text: ip, iconOnly: !wide) }
+            // No Copy button: the address takes the whole row (room for IPv6) and a click on the row copies it.
+            let copyable = phase == .on ? model.exitInfo?.ip : nil
+            Button { if let ip = copyable { copyIP(ip) } } label: {
+                DetailRow(label: copiedIP ? "Copied" : hoverIP && copyable != nil ? "Click to copy" : "Exit IP address", value: ipText,
+                          mono: phase == .on && model.exitInfo != nil,
+                          badge: phase == .on ? model.exitInfo?.code.map(Flags.emoji(code:)) : nil, tone: Accent.tone,
+                          skeleton: phase != .on) { }
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .disabled(copyable == nil)
+            .modifier(RowHover(enabled: copyable != nil))
+            .onHover { hoverIP = $0 } // an instant hint in the label's place (the native tooltip below waits and shows the country)
             .help(phase == .on ? model.exitInfo?.country ?? "" : "")
+            .accessibilityHint(copyable == nil ? "" : "Copies the address")
             Hairline()
-            DetailRow(label: "Default route", value: finalText, mono: false, symbol: "arrow.triangle.branch", tone: Palette.violet) {
-                if wide { Text("Unmatched traffic").font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color).lineLimit(1) }
+            // The Default Route bar is on the Routing page; the whole row opens it.
+            Button { go(.lists) } label: {
+                DetailRow(label: "Default route", value: finalText, mono: false, symbol: "arrow.triangle.branch", tone: Palette.violet) {
+                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.inkSecondary.color.opacity(0.6)).accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .modifier(RowHover())
+            .accessibilityHint("Opens Routing")
         }
         .background(Glass.inset, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)) // a row's hover light stops at the box's corners
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Glass.divider, lineWidth: 1))
     }
 
@@ -205,14 +281,14 @@ struct HomePage: View {
     private var lower: some View {
         Group {
             if wide {
-                HStack(alignment: .top, spacing: 20) {
-                    VStack(spacing: 20) { SpeedCards(traffic: model.traffic, live: phase == .on); switches(stretch: true) }
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(spacing: 12) { SpeedCards(traffic: model.traffic, live: phase == .on); switches(stretch: true) }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    LatencyCard(test: model.latency, connected: phase == .on, compact: false).frame(width: 300)
+                    LatencyCard(test: model.latency, connected: phase == .on, compact: false).frame(width: 230)
                 }
                 .fixedSize(horizontal: false, vertical: true) // the latency card is as tall as the column beside it
             } else {
-                VStack(spacing: 20) {
+                VStack(spacing: 14) {
                     SpeedCards(traffic: model.traffic, live: phase == .on)
                     switches(stretch: false)
                     LatencyCard(test: model.latency, connected: phase == .on, compact: true)
@@ -226,10 +302,11 @@ struct HomePage: View {
         let routing = Binding(get: { model.routingOn }, set: { on in if !on && !model.confirmRoutingOff() { return }; Task { await model.setRoutingOn(on) } })
         // The same switch as on the Servers page: shown on only while connected; turning it on with the connection off connects.
         let smart = Binding(get: { smartWanted && model.vpnOn }, set: { on in Task { await model.setSmartSelect(on) } })
-        return HStack(spacing: 20) {
-            SwitchTile(title: "Routing", symbol: "arrow.triangle.branch", tone: Palette.violet, isOn: routing, pending: model.pending.contains("routing"))
-            SwitchTile(title: "Auto Select", symbol: "bolt", tone: Palette.coral, isOn: smart, pending: model.smartChecking && smartWanted,
-                       enabled: !model.tunnels.isEmpty)
+        return HStack(spacing: 12) {
+            StatusTile(title: "Routing", symbol: "arrow.triangle.branch", tone: Palette.violet, isOn: routing, idle: phase != .on,
+                       pending: model.pending.contains("routing"))
+            StatusTile(title: "Auto Select", symbol: "bolt", tone: Palette.coral, isOn: smart, idle: phase != .on,
+                       pending: model.smartChecking && smartWanted, enabled: !model.tunnels.isEmpty)
                 .help(model.smartNote ?? "Keeps the fastest server active")
         }
         .fixedSize(horizontal: false, vertical: !stretch)
@@ -250,11 +327,14 @@ private extension View {
 private struct IconTile: View {
     let symbol: String
     let tone: Tone
-    var size: CGFloat = 32
+    var size: CGFloat = 28
+    @Environment(\.homeIdle) private var idle
     var body: some View {
+        let tone = idle ? Palette.inkSecondary : tone // grey while not connected
         Image(systemName: symbol).font(.system(size: size * 0.5, weight: .semibold)).foregroundStyle(tone.color)
             .frame(width: size, height: size)
             .background(tone.color.opacity(0.14), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+            .animation(.easeOut(duration: 0.25), value: idle)
             .accessibilityHidden(true)
     }
 }
@@ -315,12 +395,12 @@ private struct StatusPill: View {
     let tone: Tone
     let blink: Bool
     var body: some View {
-        HStack(spacing: 7) {
-            if blink { LayerBlink(content: .dot(diameter: 7), tone: tone).frame(width: 7, height: 7) }
-            else { Circle().fill(tone.color).frame(width: 7, height: 7) }
+        HStack(spacing: 8) {
+            if blink { LayerBlink(content: .dot(diameter: 8), tone: tone).frame(width: 8, height: 8) }
+            else { Circle().fill(tone.color).frame(width: 8, height: 8) }
             Text(text).font(.custom(Fonts.family, size: 12).weight(.semibold)).foregroundStyle(tone.color)
         }
-        .padding(.horizontal, 10).padding(.vertical, 5)
+        .padding(.horizontal, 10).padding(.vertical, 6)
         .background(tone.color.opacity(0.12), in: Capsule())
         .animation(.easeOut(duration: 0.2), value: text)
     }
@@ -341,7 +421,7 @@ private struct SessionClock: View {
     private func text(_ seconds: TimeInterval) -> some View {
         let s = max(Int(seconds), 0)
         return Text(String(format: "%02d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60))
-            .font(.system(size: 15, weight: .semibold, design: .monospaced)).foregroundStyle(Palette.ink.color)
+            .font(.system(size: 16, weight: .semibold, design: .monospaced)).foregroundStyle(Palette.ink.color)
     }
 }
 
@@ -352,13 +432,19 @@ private struct DetailRow<Trailing: View>: View {
     var badge: String?
     var symbol: String?
     let tone: Tone
+    /// Nothing to show yet (not connected, connecting): blank bars instead of dashes.
+    var skeleton = false
+    @Environment(\.homeIdle) private var idle
     @ViewBuilder let trailing: Trailing
 
     var body: some View {
+        let tone = idle ? Palette.inkSecondary : tone // grey while not connected
         HStack(spacing: 14) {
             Group {
                 if let symbol {
-                    Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(tone.color)
+                    Image(systemName: symbol).font(.system(size: 16, weight: .semibold)).foregroundStyle(tone.color)
+                } else if skeleton {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Glass.control).frame(width: 30, height: 24)
                 } else {
                     Text(badge ?? "—").font(.system(size: badge == nil ? 12 : 15)).foregroundStyle(Palette.inkSecondary.color)
                         .frame(width: 30, height: 24)
@@ -368,84 +454,71 @@ private struct DetailRow<Trailing: View>: View {
             .frame(width: 30).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(label).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color).lineLimit(1)
-                Text(value).font(mono ? .system(size: 15, weight: .semibold, design: .monospaced) : .custom(Fonts.family, size: 15).weight(.semibold))
-                    .foregroundStyle(Palette.ink.color).lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
+                    .contentTransition(.opacity).animation(.easeOut(duration: 0.2), value: label)
+                if skeleton {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Glass.control).frame(width: 110, height: 12)
+                        .frame(height: 20, alignment: .center)
+                } else {
+                Text(value).font(mono ? .system(size: 14, weight: .semibold, design: .monospaced) : .custom(Fonts.family, size: 14).weight(.semibold))
+                    .foregroundStyle(Palette.ink.color).lineLimit(1).minimumScaleFactor(mono ? 0.75 : 1).truncationMode(.tail) // one line, "…" at the end (an address may shrink a little first)
+                }
             }
             Spacer(minLength: Space.s)
             trailing
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .frame(minHeight: 62)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .frame(minHeight: 56)
         .accessibilityElement(children: .combine)
     }
 }
 
-private struct CopyButton: View {
-    let text: String
-    var iconOnly = false
-    @State private var copied = false
-    var body: some View {
-        Button {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-            copied = true
-            Task { try? await Task.sleep(nanoseconds: 1_500_000_000); copied = false }
-        } label: {
-            HStack(spacing: 6) {
-                // The two symbols differ in height: a fixed box keeps the button's size, and the swap is a symbol replace.
-                Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 12, weight: .medium))
-                    .contentTransition(.symbolEffect(.replace)).frame(width: 14, height: 14)
-                    .foregroundStyle(copied ? Palette.success.color : Palette.ink.color)
-                if !iconOnly {
-                    // "Copied" is wider than "Copy": an invisible one holds the width, so the button doesn't resize.
-                    ZStack(alignment: .leading) {
-                        Text("Copied").hidden()
-                        SlideText(copied ? "Copied" : "Copy", fade: true)
-                    }
-                }
-            }
-            .font(.custom(Fonts.family, size: 12).weight(.medium)).foregroundStyle(Palette.ink.color)
-            .padding(.horizontal, 10).frame(height: 30)
-            .background(Glass.control, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(Rectangle())
-            .animation(.easeOut(duration: 0.2), value: copied)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(copied ? "Copied" : "Copy IP address")
-    }
-}
-
-/// A label as its title and icon, or its icon alone (a narrow window).
-private struct AnyLabelStyle: LabelStyle {
-    let iconOnly: Bool
-    init(_ iconOnly: Bool) { self.iconOnly = iconOnly }
-    func makeBody(configuration: Configuration) -> some View {
-        if iconOnly { configuration.icon } else { HStack(spacing: 6) { configuration.icon; configuration.title } }
-    }
-}
-
-/// A card with a switch; the whole card is the switch (`tapToToggle`).
-private struct SwitchTile: View {
+/// A switch card: the whole card is the button. The state is a small chip under the title ("ON" in green on a light green chip,
+/// "OFF" and "IDLE" in grey on a grey one, the icon grey unless on); the chip, and the card lighting up under the pointer, say
+/// it can be pressed. It does nothing while a change is being applied.
+private struct StatusTile: View {
     let title: String
     let symbol: String
     let tone: Tone
     let isOn: Binding<Bool>
+    /// Not connected: nothing is being routed or selected, so it reads "IDLE" in grey whatever the setting is.
+    var idle = false
     var pending = false
     var enabled = true
+    @State private var hover = false
 
     var body: some View {
-        HStack(spacing: 14) {
-            IconTile(symbol: symbol, tone: tone, size: 38)
-            Text(title).font(.custom(Fonts.family, size: 14).weight(.semibold)).foregroundStyle(Palette.ink.color).lineLimit(1)
-            Spacer(minLength: 0)
-            PendingToggle(title, isOn: isOn, pending: pending).disabled(!enabled)
+        let on = isOn.wrappedValue
+        let lit = on && !idle
+        Button {
+            if !pending { isOn.wrappedValue.toggle() }
+        } label: {
+            HStack(spacing: 12) {
+                IconTile(symbol: symbol, tone: lit ? tone : Palette.inkSecondary, size: 30)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.custom(Fonts.family, size: 14).weight(.semibold)).foregroundStyle(Palette.ink.color).lineLimit(1)
+                    SlideText(idle ? "IDLE" : pending ? "…" : on ? "ON" : "OFF", fade: true)
+                        .font(.custom(Fonts.family, size: 12).weight(.bold)).tracking(0.9)
+                        .foregroundStyle(lit ? Palette.success.color : Palette.inkSecondary.color)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(lit ? Palette.success.color.opacity(0.16) : Glass.control, in: Capsule())
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .homeCard()
+            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Color.white.opacity(hover && enabled ? 0.04 : 0)))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.card))
         }
-        .padding(.horizontal, 20).padding(.vertical, 18)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .homeCard()
-        .contentShape(RoundedRectangle(cornerRadius: Radius.card))
-        .tapToToggle(isOn, pending: pending, enabled: enabled)
-        .accessibilityElement(children: .contain)
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.5)
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.2), value: hover)
+        .animation(.easeOut(duration: 0.25), value: lit)
+        .accessibilityLabel(title)
+        .accessibilityValue(idle ? "Idle" : pending ? "Applying" : on ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
     }
 }
 
@@ -469,7 +542,7 @@ private struct SpeedCards: View {
     var body: some View {
         let now = live ? TrafficMonitor.stepped(traffic.samples) : nil
         let s = session
-        HStack(spacing: 20) {
+        HStack(spacing: 12) {
             SpeedCard(title: "Download", symbol: "arrow.down", tone: Palette.success, speed: now?.down ?? 0, total: s.map { Double($0.down) },
                       peak: s.map { Double($0.peakDown) }, floor: 250_000, live: live) // the meter's scale is never under 2 Mbps
             SpeedCard(title: "Upload", symbol: "arrow.up", tone: Palette.warning, speed: now?.up ?? 0, total: s.map { Double($0.up) },
@@ -492,15 +565,15 @@ private struct SpeedCard: View {
 
     var body: some View {
         let parts = speedParts(speed)
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 IconTile(symbol: symbol, tone: tone)
                 Text(title).font(.custom(Fonts.family, size: 14).weight(.semibold)).foregroundStyle(Palette.ink.color)
                 Spacer()
                 if live && !reduceMotion {
-                    LayerBlink(content: .text("LIVE", size: 11, tracking: 0.7), tone: tone).fixedSize()
+                    LayerBlink(content: .text("LIVE", size: 12, tracking: 0.7), tone: tone).fixedSize()
                 } else {
-                    Text(live ? "LIVE" : "IDLE").font(.custom(Fonts.family, size: 11).weight(.semibold)).tracking(0.7)
+                    Text(live ? "LIVE" : "IDLE").font(.custom(Fonts.family, size: 12).weight(.semibold)).tracking(0.7)
                         .foregroundStyle(live ? tone.color : Palette.inkSecondary.color)
                 }
             }
@@ -509,24 +582,24 @@ private struct SpeedCard: View {
                 // re-measured ~20%), a counting number at about 18% (whole-page layout every frame), a fade at about 3%.
                 if live {
                     SlideText(parts.value)
-                        .font(.custom(Fonts.family, size: 44).weight(.bold)).tracking(-1).monospacedDigit()
+                        .font(.custom(Fonts.family, size: 34).weight(.bold)).tracking(-1).monospacedDigit()
                         .foregroundStyle(Palette.ink.color).lineLimit(1).minimumScaleFactor(0.6)
-                    Text(parts.unit).font(.custom(Fonts.family, size: 15).weight(.semibold)).foregroundStyle(tone.color)
+                    Text(parts.unit).font(.custom(Fonts.family, size: 14).weight(.semibold)).foregroundStyle(tone.color)
                 } else {
                     // Not connected: a blank bar, not "0 bps" (that would be a measurement).
-                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Glass.control).frame(width: 96, height: 34)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Glass.control).frame(width: 76, height: 26)
                 }
             }
-            .frame(minHeight: 53, alignment: .leading) // the line keeps its height either way
+            .frame(minHeight: 42, alignment: .leading) // the line keeps its height either way
             .animation(.easeOut(duration: 0.25), value: live)
             LevelMeter(fraction: speed / max(peak ?? 0, floor), tone: tone)
             Hairline()
-            HStack(spacing: 20) {
+            HStack(spacing: 14) {
                 figure("This session", total) { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .decimal) }
                 figure("Peak", peak) { speedText($0) }
             }
         }
-        .padding(20)
+        .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .homeCard()
         .accessibilityElement(children: .combine)
@@ -534,8 +607,8 @@ private struct SpeedCard: View {
     }
 
     private func figure(_ label: String, _ value: Double?, format: @escaping (Double) -> String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.custom(Fonts.family, size: 12)).foregroundStyle(Palette.inkSecondary.color)
             Group {
                 // A slide + fade (`SlideText`), on request; the old plain text was for the layout cost of a per-frame animation.
                 if let value = value.map(format) {
@@ -554,10 +627,10 @@ private struct SpeedCard: View {
 private struct LevelMeter: View {
     let fraction: Double
     let tone: Tone
-    private static let count = 28
+    private static let count = 24
     var body: some View {
         let lit = Int((min(max(fraction, 0), 1) * Double(Self.count)).rounded())
-        HStack(alignment: .bottom, spacing: 3) {
+        HStack(alignment: .bottom, spacing: 2) {
             ForEach(0..<Self.count, id: \.self) { i in
                 RoundedRectangle(cornerRadius: 2).fill(i < lit ? tone.color : Glass.control).frame(height: 8 + CGFloat(i) * 0.5)
             }
@@ -610,7 +683,7 @@ private struct LatencyCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 IconTile(symbol: "waveform.path.ecg", tone: Accent.tone)
                 Text("Latency").font(.custom(Fonts.family, size: 14).weight(.semibold)).foregroundStyle(Palette.ink.color)
@@ -629,7 +702,7 @@ private struct LatencyCard: View {
                 runButton
             }
         }
-        .padding(20)
+        .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .homeCard()
         .onChange(of: server?.name) { _, _ in test.cancel() }
@@ -650,15 +723,15 @@ private struct LatencyCard: View {
                 }
             } else { Text(connected ? "Not tested" : "") }
         }
-        .font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
+        .font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color).lineLimit(1)
     }
 
     private static func ago(_ at: Date, now: Date) -> String {
         let s = now.timeIntervalSince(at)
-        if s < 60 { return "Tested just now" }
+        if s < 60 { return "Just now" }
         let f = RelativeDateTimeFormatter()
         f.unitsStyle = .short
-        return "Tested " + f.localizedString(for: at, relativeTo: now)
+        return f.localizedString(for: at, relativeTo: now)
     }
 
     /// What the gauge shows: the newest probe while running, else the result.
@@ -679,19 +752,19 @@ private struct LatencyCard: View {
                 // No number until there is one: the label alone (and the sweep on the arc) says what is going on.
                 if connected, let ms {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        SlideText(String(ms), fade: true).font(.custom(Fonts.family, size: 44).weight(.bold)).tracking(-1).monospacedDigit()
+                        SlideText(String(ms), fade: true).font(.custom(Fonts.family, size: 34).weight(.bold)).tracking(-1).monospacedDigit()
                             .foregroundStyle(Palette.ink.color)
-                        Text("ms").font(.custom(Fonts.family, size: 15).weight(.semibold)).foregroundStyle(Palette.inkSecondary.color)
+                        Text("ms").font(.custom(Fonts.family, size: 14).weight(.semibold)).foregroundStyle(Palette.inkSecondary.color)
                     }
                     .transition(.opacity)
                 }
-                SlideText(label, fade: true).font(.custom(Fonts.family, size: connected && ms != nil ? 12 : 14).weight(.semibold))
-                    .foregroundStyle(labelColor).lineLimit(1).frame(maxWidth: 200)
+                SlideText(label, fade: true).font(.custom(Fonts.family, size: connected && ms != nil ? 11 : 13).weight(.semibold))
+                    .foregroundStyle(labelColor).lineLimit(1).frame(maxWidth: 170)
             }
-            .padding(.bottom, connected && ms != nil ? 2 : 30)
+            .padding(.bottom, connected && ms != nil ? 2 : 26)
             .animation(.easeOut(duration: 0.25), value: ms == nil)
         }
-        .frame(width: 220, height: 124)
+        .frame(width: 198, height: 112)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(ms.map { "Latency \($0) milliseconds, \(label)" } ?? "Latency: \(label)")
     }
@@ -729,17 +802,17 @@ private struct LatencyCard: View {
 
     /// `nil`: nothing to show yet, a blank bar instead of a dash. The last result is dimmed while a new test runs.
     private func tile(_ label: String, _ value: String?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(label).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
             if let value {
-                SlideText(value).font(.custom(Fonts.family, size: 15).weight(.semibold)).monospacedDigit().foregroundStyle(Palette.ink.color)
+                SlideText(value).font(.custom(Fonts.family, size: 14).weight(.semibold)).monospacedDigit().foregroundStyle(Palette.ink.color)
                     .opacity(test.running ? 0.4 : 1).animation(.easeOut(duration: 0.2), value: test.running)
             } else {
                 RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Glass.control).frame(width: 44, height: 12)
                     .frame(height: 20, alignment: .center)
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
+        .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Glass.header, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
@@ -751,7 +824,7 @@ private struct LatencyCard: View {
             SlideText(test.running ? "Testing… \(livePercent)%" : "Run latency test", fade: true)
             .font(.custom(Fonts.family, size: 14).weight(.semibold))
             .foregroundStyle(connected ? Color.white : Palette.inkSecondary.color)
-            .frame(maxWidth: .infinity, minHeight: 46)
+            .frame(maxWidth: .infinity, minHeight: 36)
             .background {
                 GeometryReader { g in
                     ZStack(alignment: .leading) {

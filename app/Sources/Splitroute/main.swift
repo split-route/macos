@@ -153,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func show(page: Destination?) {
         if settingsWindow == nil {
             let w = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 936, height: 630),
+                contentRect: NSRect(x: 0, y: 0, width: 950, height: 600),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered, defer: false)
             w.title = "Splitroute"
@@ -165,11 +165,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             w.isOpaque = false
             w.isReleasedWhenClosed = false
             w.delegate = self
+            // The window's smallest size comes from the SwiftUI view's own minimum (`SettingsView`), which the hosting controller turns
+            // into the window's, safe areas included. (Clearing `sizingOptions` made the window shrink below it and lose its corners.)
             w.contentViewController = NSHostingController(rootView: SettingsView().environmentObject(model).environmentObject(model.updater))
-            w.setContentSize(NSSize(width: 936, height: 630))
+            w.setContentSize(NSSize(width: 950, height: 600))
             w.center()
-            w.setFrameAutosaveName("Settings4") // a new name, so the default size below applies once
-            w.contentMinSize = NSSize(width: 910, height: 545) // smaller and the Home cards break; the default stays 936 x 630
+            w.setFrameAutosaveName("Settings7") // a new name, so the default size below applies once
+            w.contentMinSize = Self.settingsMinContent // smaller and the Home cards break; the default is 950 x 600 (the three-column Home needs about 944 wide with the 250 pt sidebar)
             if #available(macOS 26, *) {
                 // A window with a toolbar gets the inset traffic lights of macOS 26 (as on the floating sidebar), placed
                 // and hit-tested by AppKit. The toolbar is empty and invisible: it only changes where the lights sit.
@@ -196,6 +198,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Don't start in the search field; the user clicks it to search.
         DispatchQueue.main.async { self.settingsWindow?.makeFirstResponder(nil) }
     }
+
+    /// The settings window's smallest content size (also the SwiftUI view's minimum in `SettingsView`: keep the two the same).
+    private static let settingsMinContent = NSSize(width: 920, height: 600)
 
     /// Minimized, hidden, on another Space or fully covered: the window reports it as occluded, and the live pages stop drawing.
     func windowDidChangeOcclusionState(_ notification: Notification) {

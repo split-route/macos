@@ -212,7 +212,7 @@ struct TunnelsPage: View {
     private var connectivityRow: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             HStack(spacing: Space.m) {
-                Image(systemName: "sparkles").font(.system(size: 14)).frame(width: 18).foregroundStyle(Palette.inkSecondary.color).accessibilityHidden(true)
+                Image(systemName: "bolt").font(.system(size: 14)).frame(width: 18).foregroundStyle(Palette.inkSecondary.color).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Auto Select").font(TypeScale.body).foregroundStyle(Palette.ink.color)
                     Text("Use the fastest server automatically.").font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)

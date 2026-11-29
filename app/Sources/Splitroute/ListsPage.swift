@@ -347,9 +347,9 @@ enum RouteDestination: Hashable {
     var dot: Color {
         switch self {
         case .none: return Palette.inkSecondary.color.opacity(0.5)
-        case .direct: return Palette.success.color
+        case .direct: return Accent.color // blue: not through the VPN
         case .block: return Palette.danger.color
-        case .selected, .tunnel: return Accent.color
+        case .selected, .tunnel: return Palette.success.color // green: through a server, like "Protected"
         }
     }
 }

@@ -49,8 +49,8 @@ struct RouteTestSheet: View {
     private func outcome(_ r: WireRoute) -> (String, Color) {
         switch r.action {
         case .block, .none: return ("Blocked", Palette.danger.color)
-        case .direct: return ("Direct", Palette.success.color)
-        case .tunnel: return (r.tunnel.map { "Through \($0)" } ?? "Through the active server", Accent.color)
+        case .direct: return ("Direct", Accent.color)
+        case .tunnel: return (r.tunnel.map { "Through \($0)" } ?? "Through the active server", Palette.success.color)
         }
     }
 

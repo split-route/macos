@@ -124,11 +124,13 @@ public struct PageScaffold<Trailing: View, Content: View, Footer: View>: View {
     let titled: Bool
     /// False: the header scrolls away with the page and no floating bar takes over (a page that barely scrolls).
     let floatingBar: Bool
+    /// The space above the content; the default is 36 pt. Home sets it to the sidebar panel's own inset so the two tops line up.
+    let topInset: CGFloat?
     @State private var scrolled = false
     @Environment(\.pageScrollTarget) private var scrollTarget
-    public init(_ title: String, back: (() -> Void)? = nil, titled: Bool = true, floatingBar: Bool = true, @ViewBuilder trailing: () -> Trailing,
-                @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
-        self.title = title; self.back = back; self.titled = titled; self.floatingBar = floatingBar; self.trailing = trailing(); self.content = content(); self.footer = footer()
+    public init(_ title: String, back: (() -> Void)? = nil, titled: Bool = true, floatingBar: Bool = true, topInset: CGFloat? = nil,
+                @ViewBuilder trailing: () -> Trailing, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
+        self.title = title; self.back = back; self.titled = titled; self.floatingBar = floatingBar; self.topInset = topInset; self.trailing = trailing(); self.content = content(); self.footer = footer()
     }
     public var body: some View {
         GeometryReader { geo in
@@ -166,8 +168,8 @@ public struct PageScaffold<Trailing: View, Content: View, Footer: View>: View {
                     // A section title sits close to its panel; the gap above it separates sections.
                     VStack(alignment: .leading, spacing: Space.s) { content }
                 }
-                .padding(Space.xl)
-                .padding(.top, Space.m)
+                .padding(.horizontal, Space.xl).padding(.bottom, Space.xl)
+                .padding(.top, topInset ?? Space.xl + Space.m)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .background(GeometryReader { g in
                     Color.clear.preference(key: ScrollOffsetKey.self, value: -g.frame(in: .named("page")).minY)
@@ -187,9 +189,9 @@ public struct PageScaffold<Trailing: View, Content: View, Footer: View>: View {
 }
 
 public extension PageScaffold where Footer == EmptyView {
-    init(_ title: String, back: (() -> Void)? = nil, titled: Bool = true, floatingBar: Bool = true, @ViewBuilder trailing: () -> Trailing,
-              @ViewBuilder content: () -> Content) {
-        self.init(title, back: back, titled: titled, floatingBar: floatingBar, trailing: trailing, content: content, footer: { EmptyView() })
+    init(_ title: String, back: (() -> Void)? = nil, titled: Bool = true, floatingBar: Bool = true, topInset: CGFloat? = nil,
+              @ViewBuilder trailing: () -> Trailing, @ViewBuilder content: () -> Content) {
+        self.init(title, back: back, titled: titled, floatingBar: floatingBar, topInset: topInset, trailing: trailing, content: content, footer: { EmptyView() })
     }
 }
 

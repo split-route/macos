@@ -127,7 +127,7 @@ struct StatisticsPage: View {
                 HStack(alignment: .center, spacing: Space.m) {
                     Text("Traffic").font(TypeScale.bodyStrong).foregroundStyle(Palette.ink.color)
                     Spacer(minLength: Space.m)
-                    legendItem("Server", Accent.color)
+                    legendItem("Proxy", Self.serverColor)
                     legendItem("Direct", Self.directColor)
                 }
                 Chart {
@@ -138,7 +138,7 @@ struct StatisticsPage: View {
                 .animation(.easeInOut(duration: 0.45), value: domain)
                 .chartXSelection(value: snapped($trafficHover) { h in points.first { h >= $0.date && h < $0.date.addingTimeInterval(slot) }?.date })
                 .chartOverlay { proxy in hoverOverlay(proxy, hovered: hovered, at: { $0.date.addingTimeInterval(slot / 2) }) { tooltip($0, slot: slot, g) } }
-                .chartForegroundStyleScale(["Server": Accent.color, "Direct": Self.directColor])
+                .chartForegroundStyleScale(["Proxy": Self.serverColor, "Direct": Self.directColor])
                 .chartXScale(domain: domain)
                 .chartXAxis { xAxis(g) }
                 .chartLegend(.hidden) // drawn beside the title instead
@@ -328,7 +328,9 @@ struct StatisticsPage: View {
     }
 
     /// A solid gray (no opacity, so it is the same over the blue bar behind it as over nothing).
-    private static var directColor: Color { Tone(light: 0x9CA3AF, dark: 0x6B7280).color }
+    /// Traffic a server carried is green (through the VPN, like "Protected"); direct traffic is blue.
+    private static var serverColor: Color { Palette.success.color }
+    private static var directColor: Color { Accent.color }
 
     private func legendItem(_ name: String, _ color: Color) -> some View {
         HStack(spacing: 5) {

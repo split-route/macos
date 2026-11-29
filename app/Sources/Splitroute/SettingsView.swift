@@ -16,7 +16,7 @@ struct SettingsView: View {
         .font(TypeScale.body)
         .foregroundStyle(Palette.ink.color)
         .environment(\.pageScrollTarget, Binding(get: { model.settingsScrollTarget }, set: { model.settingsScrollTarget = $0 }))
-        .frame(minWidth: 910, minHeight: 545)
+        .frame(minWidth: 920, minHeight: 600) // the window's smallest size too (the hosting controller passes it on); same as `main.swift`
         .onAppear { followTraffic() }
         .onChange(of: model.settingsVisible) { _, _ in followTraffic() }
         .onChange(of: page) { _, _ in followTraffic() }
@@ -206,15 +206,20 @@ private struct GlassSidebar: View {
                             if let s = d.subtitle {
                                 Text(s).font(.system(size: 11)).foregroundStyle(on ? Color.white.opacity(0.75) : Palette.inkSecondary.color.opacity(0.7))
                                     .lineLimit(1)
+                                    .padding(.trailing, commandHeld ? 26 : 0) // room for the shortcut only while it shows
+                                    .animation(.easeOut(duration: 0.12), value: commandHeld)
                             }
                         }
                         Spacer(minLength: 0)
-                        // The shortcut shows only while Command is held, like a menu's.
+                    }
+                    .padding(.vertical, 7).padding(.horizontal, Space.m)
+                    // The shortcut shows only while Command is held, like a menu's. An overlay: it takes no room while hidden.
+                    .overlay(alignment: .trailing) {
                         Text("⌘\(index + 1)").font(TypeScale.secondary).foregroundStyle(on ? Color.white.opacity(0.8) : Palette.inkSecondary.color.opacity(0.7))
+                            .padding(.trailing, Space.m)
                             .opacity(commandHeld ? 1 : 0)
                             .animation(.easeOut(duration: 0.12), value: commandHeld)
                     }
-                    .padding(.vertical, 7).padding(.horizontal, Space.m)
                     .background {
                         if on {
                             RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Accent.color)

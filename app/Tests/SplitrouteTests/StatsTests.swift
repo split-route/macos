@@ -58,13 +58,13 @@ final class StatsTests: XCTestCase {
     func testTheSmallerBarOverlapsTheBiggerFromTheBottom() {
         // Download and upload are added: server 100 + 40, direct 30 + 5.
         let a = StatsData.segments(TrafficPoint(date: Date(), directDown: 30, proxyDown: 100, directUp: 5, proxyUp: 40))
-        XCTAssertEqual(a.map(\.route), ["Server", "Direct"], "the bigger first, so the smaller is drawn over it")
+        XCTAssertEqual(a.map(\.route), ["Proxy", "Direct"], "the bigger first, so the smaller is drawn over it")
         XCTAssertEqual(a.map(\.from), [0, 0], "both start at the bottom")
         XCTAssertEqual(a.map(\.to), [140, 35])
         let b = StatsData.segments(TrafficPoint(date: Date(), directDown: 500, proxyDown: 20, directUp: 100, proxyUp: 1))
-        XCTAssertEqual(b.map(\.route), ["Direct", "Server"], "direct is the bigger here, so it is behind")
+        XCTAssertEqual(b.map(\.route), ["Direct", "Proxy"], "direct is the bigger here, so it is behind")
         XCTAssertEqual(b.map(\.to), [600, 21])
-        XCTAssertEqual(StatsData.segments(TrafficPoint(date: Date(), proxyUp: 7)).map(\.route), ["Server"], "a bar with nothing is left out")
+        XCTAssertEqual(StatsData.segments(TrafficPoint(date: Date(), proxyUp: 7)).map(\.route), ["Proxy"], "a bar with nothing is left out")
         XCTAssertEqual(StatsData.segments(TrafficPoint(date: Date())).count, 0)
     }
 

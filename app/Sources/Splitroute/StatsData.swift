@@ -96,8 +96,8 @@ enum StatsData {
     /// bytes is left out.
     static func segments(_ p: TrafficPoint) -> [(route: String, from: Int, to: Int)] {
         let server = p.proxyDown + p.proxyUp, direct = p.directDown + p.directUp
-        let big = server >= direct ? ("Server", server) : ("Direct", direct)
-        let small = server >= direct ? ("Direct", direct) : ("Server", server)
+        let big = server >= direct ? ("Proxy", server) : ("Direct", direct)
+        let small = server >= direct ? ("Direct", direct) : ("Proxy", server)
         var out: [(route: String, from: Int, to: Int)] = []
         if big.1 > 0 { out.append((big.0, 0, big.1)) }
         if small.1 > 0 { out.append((small.0, 0, small.1)) }
