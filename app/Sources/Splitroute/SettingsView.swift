@@ -36,8 +36,8 @@ struct SettingsView: View {
             case .lists: ListsPage().transition(.opacity)
             case .statistics: StatisticsPage().transition(.opacity)
             case .general: GeneralSettingsPage().transition(.opacity)
-            case .application: ApplicationSettingsPage().transition(.opacity)
             case .advanced: AdvancedSettingsPage().transition(.opacity)
+            case .about: AboutSettingsPage().transition(.opacity)
             }
         }
         .animation(.easeOut(duration: 0.18), value: page) // the page you leave fades out as the new one fades in
@@ -172,8 +172,6 @@ private struct GlassSidebar: View {
     @Binding var selection: Destination
     let status: String?
     let statusOn: Bool
-    @Namespace private var ns
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.pageScrollTarget) private var scrollTarget
     @State private var commandHeld = false
@@ -196,19 +194,11 @@ private struct GlassSidebar: View {
                 if d == Destination.settingsPages.first { SidebarSectionTitle("Settings") }
                 Button {
                     if selection == d { scrollTarget.wrappedValue = PageScrollTop.id } // the open page again: back to its top
-                    else if reduceMotion { selection = d } else { withAnimation(.spring(response: 0.25, dampingFraction: 0.9)) { selection = d } }
+                    else { selection = d }
                 } label: {
                     HStack(spacing: Space.m) {
                         DestinationIcon(d, selected: on, plain: on ? Color.white : Palette.inkSecondary.color)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(d.title).font(TypeScale.sidebar).foregroundStyle(on ? Color.white : Palette.inkSecondary.color)
-                            if let s = d.subtitle {
-                                Text(s).font(.system(size: 11)).foregroundStyle(on ? Color.white.opacity(0.75) : Palette.inkSecondary.color.opacity(0.7))
-                                    .lineLimit(1)
-                                    .padding(.trailing, commandHeld ? 26 : 0) // room for the shortcut only while it shows
-                                    .animation(.easeOut(duration: 0.12), value: commandHeld)
-                            }
-                        }
+                        Text(d.title).font(TypeScale.sidebar).foregroundStyle(on ? Color.white : Palette.inkSecondary.color)
                         Spacer(minLength: 0)
                     }
                     .padding(.vertical, 7).padding(.horizontal, Space.m)
@@ -222,7 +212,6 @@ private struct GlassSidebar: View {
                     .background {
                         if on {
                             RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Accent.color)
-                                .matchedGeometryEffect(id: "selection", in: ns)
                         }
                     }
                     .contentShape(Rectangle())

@@ -146,7 +146,7 @@ final class TrafficMonitor: ObservableObject {
     }
 }
 
-/// How a speed is written (Settings > Application): in bits ("12.4 Mbps", what a speed test and a plan say) or in bytes
+/// How a speed is written (Settings > General): in bits ("12.4 Mbps", what a speed test and a plan say) or in bytes
 /// ("1.55 MB/s", what the Finder says). Sizes are bytes either way.
 enum SpeedUnit: String, CaseIterable, Identifiable {
     case mbps, mbs

@@ -6,8 +6,8 @@ func settingsSwitch(_ title: String, isOn: Binding<Bool>) -> some View {
     Toggle(title, isOn: isOn).labelsHidden().toggleStyle(.switch).tint(Accent.color)
 }
 
-/// Settings > General: what most people use: the kill switch, connecting, server switching, and when subscriptions and
-/// routing lists update. The most important setting of a group comes first.
+/// Settings > General: what most people use: the look of the app, the kill switch, connecting, startup, server switching, when
+/// subscriptions and routing lists update, and the questions asked first. Warnings from the service come first, only when there are some.
 struct GeneralSettingsPage: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage(Prefs.alwaysOn) private var alwaysOn = false
@@ -27,18 +27,108 @@ struct GeneralSettingsPage: View {
     @AppStorage(Prefs.listsIntervalHours) private var listsHours = 24
     @AppStorage(Prefs.subsLastAttempt) private var subsLast = 0.0
     @AppStorage(Prefs.listsLastAttempt) private var listsLast = 0.0
-
+    @AppStorage("quitAction") private var quitAction = "" // read by AppDelegate.quit
+    @AppStorage(Theme.key) private var theme = Theme.system.rawValue
+    @AppStorage(Prefs.speedUnit) private var speedUnitName = SpeedUnit.mbps.rawValue
+    private var speedUnit: SpeedUnit { SpeedUnit(rawValue: speedUnitName) ?? .mbps }
+    private static let quitLabels = ["": "Ask", "turnOff": "Disconnect", "keep": "Keep it on"]
 
     var body: some View {
         SettingsPage("General") {
             if model.status == nil { ServiceUnavailable() }
-            if model.status != nil { killSwitch; alwaysOnSection; smartSelectSection; serversSection }
+            warnings
+            appearance
+            if model.status != nil { killSwitch; alwaysOnSection }
+            startup
+            if model.status != nil { smartSelectSection; serversSection }
             subscriptions
             routingLists
+            confirmations
         }
     }
 
     private func toggle(_ title: String, isOn: Binding<Bool>) -> some View { settingsSwitch(title, isOn: isOn) }
+
+    // MARK: Warnings
+
+    /// What the service wants you to know, such as a list blocked because its server isn't connected. Only when there is some.
+    @ViewBuilder private var warnings: some View {
+        let list = model.status?.warnings ?? []
+        if !list.isEmpty {
+            SettingsSection("Warnings") {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    ForEach(list, id: \.self) { NoteLine(.warning, $0) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Space.l)
+            }
+        }
+    }
+
+    // MARK: Appearance
+
+    @ViewBuilder private var appearance: some View {
+        SettingsSection("Appearance") {
+            FormRow("Theme", detail: "Light, dark or system.") {
+                SelectMenu(title: (Theme(rawValue: theme) ?? .system).title, options: Theme.allCases, label: { $0.title },
+                           selected: Theme(rawValue: theme) ?? .system) { t in
+                    theme = t.rawValue
+                    t.apply()
+                }
+            }
+            Hairline()
+            FormRow("Speed unit", detail: "Megabits a second (Mbps) or megabytes a second (MB/s). Sizes are always bytes.") {
+                SelectMenu(title: speedUnit.title, options: SpeedUnit.allCases, label: { $0.title }, selected: speedUnit) { speedUnitName = $0.rawValue }
+            }
+            Hairline()
+            FormRow("Language") {
+                Text("English").font(TypeScale.body).foregroundStyle(Palette.inkSecondary.color)
+            }
+        }
+    }
+
+    // MARK: Confirmations
+
+    @AppStorage(Prefs.confirmDisconnect) private var confirmDisconnect = true
+    @AppStorage(Prefs.confirmProfile) private var confirmProfile = true
+    @AppStorage(Prefs.confirmKillSwitch) private var confirmKillSwitch = true
+    @AppStorage(Prefs.confirmRouting) private var confirmRouting = true
+
+    /// The questions asked before something easy to do by accident; each one's box "Don't ask again" turns its switch off.
+    @ViewBuilder private var confirmations: some View {
+        SettingsSection("Confirmations") {
+            FormRow("Confirm before disconnecting", detail: "Ask before the connection is turned off.") {
+                settingsSwitch("Confirm before disconnecting", isOn: $confirmDisconnect)
+            }
+            Hairline()
+            FormRow("Confirm before changing profile", detail: "Ask before another routing profile is used.") {
+                settingsSwitch("Confirm before changing profile", isOn: $confirmProfile)
+            }
+            Hairline()
+            FormRow("Confirm before turning off routing", detail: "Ask before the rules stop applying.") {
+                settingsSwitch("Confirm before turning off routing", isOn: $confirmRouting)
+            }
+            Hairline()
+            FormRow("Confirm before turning off the kill switch", detail: "Ask before it stops blocking traffic.") {
+                settingsSwitch("Confirm before turning off the kill switch", isOn: $confirmKillSwitch)
+            }
+            Hairline()
+            FormRow("When quitting while connected", detail: "Keep it on leaves the service running.") {
+                SelectMenu(title: Self.quitLabels[quitAction] ?? "Ask", options: ["", "turnOff", "keep"],
+                           label: { Self.quitLabels[$0] ?? $0 }, selected: quitAction) { quitAction = $0 }
+            }
+        }
+    }
+
+    // MARK: Startup
+
+    @ViewBuilder private var startup: some View {
+        SettingsSection("Startup") {
+            FormRow("Open at login", detail: "Show the menu bar icon after you log in.") {
+                toggle("Open at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
+            }
+        }
+    }
 
     // MARK: Kill switch
 

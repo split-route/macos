@@ -3,7 +3,7 @@ import Foundation
 
 /// App updates (`AppUpdate`, `UpdateInstaller`): checks GitHub for a newer release, downloads and stages it, and installs it
 /// when the person asks. Its own observable object, not `AppModel`'s: a download reports its progress many times a second,
-/// and only the views that show it (Settings > Application, the menu bar panel) should redraw.
+/// and only the views that show it (Settings > About, the menu bar panel) should redraw.
 @MainActor
 final class AppUpdater: ObservableObject {
     /// A newer release of the app than this one, once a check found it; and the state of a check the user asked for.
@@ -11,7 +11,7 @@ final class AppUpdater: ObservableObject {
     @Published private(set) var checkingUpdate = false
     @Published private(set) var updateCheckNote: String?
     /// The update's download: a fraction or the reason it failed; nil when none is running. `stagedUpdate` is the version
-    /// downloaded, checked and waiting to be installed. `confirmingInstall` asks the Application page to confirm installing it.
+    /// downloaded, checked and waiting to be installed. `confirmingInstall` asks the About page to confirm installing it.
     @Published private(set) var updateDownload: Fetch.DownloadState?
     @Published private(set) var stagedUpdate: String?
     @Published var confirmingInstall = false

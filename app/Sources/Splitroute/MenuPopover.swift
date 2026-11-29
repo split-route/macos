@@ -46,9 +46,9 @@ struct MenuPopover: View {
             }
             // Found, downloaded or not: the click opens General, where the row has Download, or Install once it is staged.
             if let v = updater.stagedUpdate {
-                MenuItem("Install newer version (\(v))", dot: Palette.success.color) { openApp(.application) }
+                MenuItem("Install newer version (\(v))", dot: Palette.success.color) { openApp(.about) }
             } else if let r = updater.newerRelease {
-                MenuItem("Newer version is available (\(r.version))", dot: Palette.success.color) { openApp(.application) }
+                MenuItem("Newer version is available (\(r.version))", dot: Palette.success.color) { openApp(.about) }
             }
             MenuItem("Open Splitroute") { openApp(.home) }
             MenuItem("Quit", action: quit)

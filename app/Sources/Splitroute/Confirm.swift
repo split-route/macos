@@ -1,7 +1,7 @@
 import AppKit
 
 /// Asks before something the person did that is easy to do by accident (disconnecting, changing the routing profile). The
-/// question has "Don't ask again", which turns its setting off (Settings > Application > Confirmations, on by default).
+/// question has "Don't ask again", which turns its setting off (Settings > General > Confirmations, on by default).
 @MainActor enum Confirm {
     /// True to go on. With the setting off nothing is asked. Cancel asks the same next time; confirming with the box ticked turns
     /// the setting off.

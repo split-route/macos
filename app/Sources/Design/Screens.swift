@@ -4,11 +4,11 @@ public enum Destination: String, CaseIterable, Sendable {
     // The raw values are stored in the user's defaults: keep them when a title changes.
     // The raw values are stored in the user's defaults (key "settingsPage"): keep them when a title changes, and when one has to
     // change, map the old value in `migrateStoredPage`.
-    case home = "Home", tunnels = "Tunnels", lists = "Lists", statistics = "Statistics", general = "General", application = "Application", advanced = "Advanced"
+    case home = "Home", tunnels = "Tunnels", lists = "Lists", statistics = "Statistics", general = "General", advanced = "Advanced", about = "About"
 
     /// The sidebar's top group and its Settings group; the pages of the second are listed under a "Settings" title.
     /// The raw values these pages had before they were renamed: a saved page with an old value is moved to its new one.
-    private static let renamed = ["Settings": "General", "Connection": "General", "Network": "General", "Updates": "General"]
+    private static let renamed = ["Settings": "General", "Connection": "General", "Network": "General", "Updates": "General", "Application": "General"]
 
     /// Moves a saved page from a name it had to the one it has now (otherwise the app would open on Home once).
     public static func migrateStoredPage(_ defaults: UserDefaults = .standard, key: String = "settingsPage") {
@@ -16,7 +16,7 @@ public enum Destination: String, CaseIterable, Sendable {
     }
 
     public static let mainPages: [Destination] = [.home, .tunnels, .lists, .statistics]
-    public static let settingsPages: [Destination] = [.general, .application, .advanced]
+    public static let settingsPages: [Destination] = [.general, .advanced, .about]
 
     public var title: String {
         switch self {
@@ -25,18 +25,8 @@ public enum Destination: String, CaseIterable, Sendable {
         case .lists: return "Routing"
         case .statistics: return "Statistics"
         case .general: return "General"
-        case .application: return "Application"
         case .advanced: return "Advanced"
-        }
-    }
-
-    /// A few muted words under a settings page's name in the sidebar.
-    public var subtitle: String? {
-        switch self {
-        case .general: return "Connection, updates"
-        case .application: return "Theme, startup, version"
-        case .advanced: return "Network, engine, tests"
-        default: return nil
+        case .about: return "About"
         }
     }
 
@@ -47,8 +37,8 @@ public enum Destination: String, CaseIterable, Sendable {
         case .lists: return "arrow.triangle.branch"
         case .statistics: return "chart.bar.xaxis"
         case .general: return "gearshape"
-        case .application: return "macwindow"
         case .advanced: return "slider.horizontal.3"
+        case .about: return "info.circle"
         }
     }
 }
@@ -64,8 +54,8 @@ public extension Destination {
         case .lists: return Tone(light: 0x9B4FD8, dark: 0xA55CE0)
         case .statistics: return Tone(light: 0x1FB5A8, dark: 0x2CC2B5)
         case .general: return Tone(light: 0x7C7C84, dark: 0x8A8A92)
-        case .application: return Tone(light: 0x1F9FD8, dark: 0x2BA8E0)
         case .advanced: return Tone(light: 0x5B5FC7, dark: 0x6A6EDB)
+        case .about: return Tone(light: 0x1F9FD8, dark: 0x2BA8E0)
         }
     }
 }
@@ -107,7 +97,6 @@ public struct SidebarSectionTitle: View {
 }
 
 public struct Sidebar: View {
-    @Namespace private var selectionNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pageScrollTarget) private var scrollTarget
     @Binding var selection: Destination
@@ -146,29 +135,21 @@ public struct Sidebar: View {
                 if d == Destination.settingsPages.first { SidebarSectionTitle("Settings") }
                 Button {
                     if selection == d { scrollTarget.wrappedValue = PageScrollTop.id } // the open page again: back to its top
-                    else if reduceMotion { selection = d } else { withAnimation(.spring(response: 0.2, dampingFraction: 0.9)) { selection = d } }
+                    else { selection = d }
                 } label: {
                     HStack(spacing: Space.m) {
                         DestinationIcon(d, selected: on, plain: on ? Color.white : Palette.inkSecondary.color)
                             .shadow(color: on ? Accent.lightTone.color.opacity(0.7) : .clear, radius: 4)
                         // The weight changes with the selection: animating that makes the letters swell and shrink, so the text snaps.
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(d.title).font(on ? TypeScale.sidebarStrong : TypeScale.sidebar)
-                                .transaction { $0.animation = nil }
-                            if let s = d.subtitle {
-                                Text(s).font(.system(size: 11)).foregroundStyle(on ? Color.white.opacity(0.75) : Palette.inkSecondary.color.opacity(0.7))
-                                    .lineLimit(1)
-                            }
-                        }
+                        Text(d.title).font(on ? TypeScale.sidebarStrong : TypeScale.sidebar)
+                            .transaction { $0.animation = nil }
                         Spacer()
                     }
                     .foregroundStyle(on ? Color.white : Palette.inkSecondary.color)
                     .padding(.vertical, 8).padding(.horizontal, Space.m)
                     .background {
                         if on {
-                            // One highlight that moves, not one that disappears and another that appears.
                             RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Accent.color)
-                                .matchedGeometryEffect(id: "selection", in: selectionNamespace)
                         }
                     }
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: on) // the icon color
@@ -468,7 +449,7 @@ public struct AppWindow: View {
                 case .tunnels: TunnelsScreen(tunnels: tunnels)
                 case .lists: ListsScreen(lists: $lists, tunnels: tunnels, focusFirst: focusFirstList)
                 case .statistics: TunnelsScreen(tunnels: tunnels)
-                case .general, .application, .advanced: SettingsScreen()
+                case .general, .advanced, .about: SettingsScreen()
                 }
             }
             .padding(Space.xl)

@@ -2,8 +2,8 @@ import AppKit
 import Design
 import SwiftUI
 
-/// Settings > Advanced: leaks and browser traffic, how servers are found, and how they are tested. The defaults are safe; this
-/// page is for when a network or a site needs something else.
+/// Settings > Advanced: leaks and browser traffic, how servers are found, how they are tested, and the system service. The
+/// defaults are safe; this page is for when a network or a site needs something else.
 struct AdvancedSettingsPage: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage(Prefs.testMethod) private var testMethod = TestMethod.connect.rawValue
@@ -11,6 +11,7 @@ struct AdvancedSettingsPage: View {
     @AppStorage(Prefs.testURL) private var testURL = Prefs.defaultTestURL
     @AppStorage(Prefs.testCustomURL) private var testCustomURL = ""
     @State private var editingURL = false
+    @State private var confirmUninstall = false
 
     private static func fingerprintLabel(_ f: String) -> String {
         ["": "Automatic", "ios": "iOS", "android": "Android"][f] ?? f.prefix(1).uppercased() + f.dropFirst()
@@ -21,6 +22,12 @@ struct AdvancedSettingsPage: View {
         SettingsPage("Advanced") {
             if model.status == nil { ServiceUnavailable() }
             if model.status != nil { traffic; engine; testSection }
+            service // always shown: a service that is not running is restarted from here
+        }
+        .confirmationDialog("Uninstall the Splitroute service?", isPresented: $confirmUninstall) {
+            Button("Uninstall", role: .destructive) { Task { await model.uninstallService() } }
+        } message: {
+            Text("Servers disconnect and routing stops until you install the service again.")
         }
     }
 
@@ -56,6 +63,31 @@ struct AdvancedSettingsPage: View {
                 SelectMenu(title: Self.fingerprintLabel(model.config?.tlsFingerprint ?? ""), options: [""] + Config.tlsFingerprints,
                            label: Self.fingerprintLabel, selected: model.config?.tlsFingerprint ?? "") { v in Task { await model.setTLSFingerprint(v) } }
                     .disabled(model.busy)
+            }
+        }
+    }
+
+    // MARK: System service
+
+    @ViewBuilder private var service: some View {
+        SettingsSection("System service") {
+            if model.serviceOutdated, let v = model.status?.version {
+                FormRow("Update service", detail: "Service \(v), app \(AppModel.appVersion).") {
+                    Button("Update") { Task { await model.restartService() } }
+                        .buttonStyle(OutlineButtonStyle()).disabled(model.busy)
+                }
+                Hairline()
+            }
+            FormRow("Restart service",
+                    detail: "The connection comes back by itself. To turn the service off, use System Settings > Login Items.",
+                    error: model.actionError) {
+                Button("Restart") { Task { await model.restartService() } }
+                    .buttonStyle(OutlineButtonStyle()).disabled(model.busy)
+            }
+            Hairline()
+            FormRow("Uninstall service", detail: "Stops the service. Settings are kept.") {
+                Button("Uninstall…", role: .destructive) { confirmUninstall = true }
+                    .buttonStyle(OutlineButtonStyle()).disabled(model.busy || model.connError == .notRunning)
             }
         }
     }
