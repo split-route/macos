@@ -7,6 +7,9 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage("settingsPage") private var page: Destination = .home
+    /// The page before the current one, updated after a change is drawn, so while it is drawn the two give the direction.
+    @State private var previousPage: Destination = .home
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 
     var body: some View {
@@ -18,7 +21,7 @@ struct SettingsView: View {
         .environment(\.pageScrollTarget, Binding(get: { model.settingsScrollTarget }, set: { model.settingsScrollTarget = $0 }))
         .onAppear { followTraffic() }
         .onChange(of: model.settingsVisible) { _, _ in followTraffic() }
-        .onChange(of: page) { _, _ in followTraffic() }
+        .onChange(of: page) { _, new in followTraffic(); previousPage = new }
     }
 
     /// The speed is read only while Home is on screen. Coming back costs nothing: the service keeps the last two minutes, and the
@@ -27,20 +30,29 @@ struct SettingsView: View {
         if model.settingsVisible && page == .home { model.traffic.start() } else { model.traffic.stop() }
     }
 
-    /// The page for the selected destination; the pages cross-fade.
+    /// The new page fades in 20 pt from the side it is on in the sidebar (further down: from below); the old one just fades out,
+    /// because a page that is leaving keeps the transition it had when it was last drawn. This works for any source of a change
+    /// (sidebar, Home, menu bar panel, launch). Reduce Motion: a plain fade.
+    private var pageTransition: AnyTransition {
+        let all = Destination.allCases
+        guard !reduceMotion, let from = all.firstIndex(of: previousPage), let to = all.firstIndex(of: page), from != to else { return .opacity }
+        return .asymmetric(insertion: .offset(y: to > from ? 20 : -20).combined(with: .opacity), removal: .opacity)
+    }
+
+    /// The page for the selected destination.
     private var pages: some View {
         ZStack {
             switch page {
-            case .home: HomePage(go: { page = $0 }).transition(.opacity)
-            case .tunnels: TunnelsPage().transition(.opacity)
-            case .lists: ListsPage().transition(.opacity)
-            case .statistics: StatisticsPage().transition(.opacity)
-            case .general: GeneralSettingsPage().transition(.opacity)
-            case .advanced: AdvancedSettingsPage().transition(.opacity)
-            case .about: AboutSettingsPage().transition(.opacity)
+            case .home: HomePage(go: { page = $0 }).transition(pageTransition)
+            case .tunnels: TunnelsPage().transition(pageTransition)
+            case .lists: ListsPage().transition(pageTransition)
+            case .statistics: StatisticsPage().transition(pageTransition)
+            case .general: GeneralSettingsPage().transition(pageTransition)
+            case .advanced: AdvancedSettingsPage().transition(pageTransition)
+            case .about: AboutSettingsPage().transition(pageTransition)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: page) // the page you leave fades out as the new one fades in
+        .animation(.easeOut(duration: 0.16), value: page) // the page you leave fades out as the new one slides in
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -176,6 +188,11 @@ private struct GlassSidebar: View {
     @Environment(\.pageScrollTarget) private var scrollTarget
     @State private var commandHeld = false
     @State private var flagsMonitor: Any?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The item the highlight is on. `selection` is an `@AppStorage` value and a write through it does not carry the animation, so
+    /// the highlight follows this local state, which is changed inside `withAnimation`, and slides (`matchedGeometryEffect`).
+    @State private var shown: Destination?
+    @Namespace private var ns
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -190,11 +207,14 @@ private struct GlassSidebar: View {
             }
             .padding(.horizontal, Space.s).padding(.top, 38).padding(.bottom, Space.l)
             ForEach(Array(Destination.allCases.enumerated()), id: \.element) { index, d in
-                let on = selection == d
+                let on = (shown ?? selection) == d
                 if d == Destination.settingsPages.first { SidebarSectionTitle("Settings") }
                 Button {
                     if selection == d { scrollTarget.wrappedValue = PageScrollTop.id } // the open page again: back to its top
-                    else { selection = d }
+                    else {
+                        if reduceMotion { shown = d } else { withAnimation(.spring(response: 0.18, dampingFraction: 0.9)) { shown = d } }
+                        selection = d
+                    }
                 } label: {
                     HStack(spacing: Space.m) {
                         DestinationIcon(d, selected: on, plain: on ? Color.white : Palette.inkSecondary.color)
@@ -212,6 +232,7 @@ private struct GlassSidebar: View {
                     .background {
                         if on {
                             RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Accent.color)
+                                .matchedGeometryEffect(id: "selection", in: ns)
                         }
                     }
                     .contentShape(Rectangle())
@@ -241,6 +262,10 @@ private struct GlassSidebar: View {
                 commandHeld = e.modifierFlags.contains(.command)
                 return e
             }
+        }
+        // A change from elsewhere (menu bar panel, Home) slides the highlight too; after a click here it is already there.
+        .onChange(of: selection) { _, new in
+            if shown != new { if reduceMotion { shown = new } else { withAnimation(.spring(response: 0.18, dampingFraction: 0.9)) { shown = new } } }
         }
         .onDisappear { if let m = flagsMonitor { NSEvent.removeMonitor(m); flagsMonitor = nil }; commandHeld = false }
         // Releasing Command while another app is in front sends no event here, so leaving the app clears it too.

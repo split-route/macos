@@ -97,6 +97,7 @@ public struct SidebarSectionTitle: View {
 }
 
 public struct Sidebar: View {
+    @Namespace private var selectionNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pageScrollTarget) private var scrollTarget
     @Binding var selection: Destination
@@ -135,7 +136,7 @@ public struct Sidebar: View {
                 if d == Destination.settingsPages.first { SidebarSectionTitle("Settings") }
                 Button {
                     if selection == d { scrollTarget.wrappedValue = PageScrollTop.id } // the open page again: back to its top
-                    else { selection = d }
+                    else if reduceMotion { selection = d } else { withAnimation(.spring(response: 0.16, dampingFraction: 0.9)) { selection = d } }
                 } label: {
                     HStack(spacing: Space.m) {
                         DestinationIcon(d, selected: on, plain: on ? Color.white : Palette.inkSecondary.color)
@@ -149,7 +150,9 @@ public struct Sidebar: View {
                     .padding(.vertical, 8).padding(.horizontal, Space.m)
                     .background {
                         if on {
+                            // One highlight that moves, not one that disappears and another that appears.
                             RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Accent.color)
+                                .matchedGeometryEffect(id: "selection", in: selectionNamespace)
                         }
                     }
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: on) // the icon color
