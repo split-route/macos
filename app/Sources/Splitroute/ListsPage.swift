@@ -168,33 +168,27 @@ struct ListsPage: View {
 
     /// The switch for every list at once. The default route is not part of it.
     private var routingSwitch: some View {
-        Panel {
+        let routing = Binding(get: { model.routingOn }, set: { (on: Bool) in if !on && !model.confirmRoutingOff() { return }; Task { await model.setRoutingOn(on) } })
+        return Panel {
             VStack(alignment: .leading, spacing: Space.s) {
                 HStack(spacing: Space.l) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 34, weight: .semibold))
-                        .foregroundStyle(model.routingOn ? AnyShapeStyle(Accent.gradient) : AnyShapeStyle(Palette.inkSecondary.color))
-                        .shadow(color: model.routingOn ? Accent.glow : .clear, radius: 6)
-                        .frame(width: 52)
-                        .animation(.easeOut(duration: 0.2), value: model.routingOn)
-                        .accessibilityHidden(true)
+                    SwitchIcon(on: model.routingOn, onSymbol: "arrow.triangle.branch", offSymbol: "arrow.right", size: 34).frame(width: 52)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(model.routingOn ? "Routing On" : "Routing Off").font(TypeScale.heading).foregroundStyle(Palette.ink.color)
-                        Text(model.routingOn ? "Each rule sends its traffic direct, blocks it or routes it through a server."
-                                              : "The rules do nothing. Only the default route is applied.")
+                        Text(model.routingOn ? "Routing On" : "Routing Off").font(TypeScale.heading).foregroundStyle(Palette.ink.color).contentTransition(.opacity)
+                        Text(model.routingOn ? "Rules decide where traffic goes." : "Only the default route applies.")
                             .font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .fixedSize(horizontal: false, vertical: true).contentTransition(.opacity)
                     }
+                    .animation(.easeOut(duration: 0.25), value: model.routingOn)
                     Spacer(minLength: Space.m)
                     ProfileMenu() // the lists and the default route below belong to this profile
-                    PendingToggle("Routing", isOn: Binding(get: { model.routingOn }, set: { on in if !on && !model.confirmRoutingOff() { return }; Task { await model.setRoutingOn(on) } }),
-                                  pending: model.pending.contains("routing"))
+                    PendingToggle("Routing", isOn: routing, pending: model.pending.contains("routing"))
                 }
                 if let e = model.error("routing") { NoteLine(.error, e) }
                 if let e = model.error("profile") { NoteLine(.error, e) }
             }
             .padding(Space.l)
-            .tapToToggle(Binding(get: { model.routingOn }, set: { on in if !on && !model.confirmRoutingOff() { return }; Task { await model.setRoutingOn(on) } }), pending: model.pending.contains("routing"))
+            .tapToToggle(routing, pending: model.pending.contains("routing"))
         }
     }
 

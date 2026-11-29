@@ -30,6 +30,11 @@ final class AppModel: ObservableObject {
     @Published var testingGroups: Set<String> = []
     @Published var testingOne: Set<String> = []
     @Published var testingNames: Set<String> = []
+    /// Where each server sits after the last test of its group or of every server (0 is the fastest; failures last). A test of
+    /// one server leaves it alone. Cleared when a test of that server starts again and when the numbers stop meaning anything.
+    @Published var pingRank: [String: Int] = [:]
+    /// The `testingGroups` key of the servers added one by one (a subscription is named, so no name can be this).
+    nonisolated static let localGroup = "\u{1}local"
     @Published var smartTesting = false
     /// Whether any test is running (what the Home latency test, Auto Select and the statistics wait for).
     var testing: Bool { testingAll || !testingGroups.isEmpty || !testingOne.isEmpty || smartTesting }

@@ -352,3 +352,26 @@ extension Int {
         return f
     }()
 }
+
+/// The icon of a card with a switch: lit (the accent gradient with a glow) while on, grey while off, and the symbol turns
+/// into the other one when the switch moves. `whiteInside` is for a symbol with a body and a mark in it (a shield and its check).
+struct SwitchIcon: View {
+    let on: Bool
+    let onSymbol: String
+    let offSymbol: String
+    var whiteInside = false
+    var size: CGFloat = 34
+
+    var body: some View {
+        let lit: AnyShapeStyle = AnyShapeStyle(Accent.gradient)
+        let grey: AnyShapeStyle = AnyShapeStyle(Palette.inkSecondary.color)
+        Image(systemName: on ? onSymbol : offSymbol)
+            .font(.system(size: size, weight: .regular))
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(on ? (whiteInside ? AnyShapeStyle(Color.white) : lit) : grey, on ? lit : grey)
+            .shadow(color: on ? Accent.glow : .clear, radius: 6)
+            .contentTransition(.symbolEffect(.replace))
+            .animation(.easeOut(duration: 0.25), value: on)
+            .accessibilityHidden(true)
+    }
+}

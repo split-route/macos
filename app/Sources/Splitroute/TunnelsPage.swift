@@ -58,13 +58,11 @@ struct TunnelsPage: View {
     /// the display changes; the stored order doesn't. The order goes back when the next test starts or the VPN stops.
     private func ordered(_ ts: [Tunnel]) -> [Tunnel] {
         var out = ts
-        if sortByPing, !model.testingAll, model.testingGroups.isEmpty, !model.testResults.isEmpty { // a single server's test doesn't move the list
-            func rank(_ t: Tunnel) -> Int {
-                if case .ms(let ms)? = model.testResults[t.name] { return ms }
-                return Int.max
-            }
+        // Only a test of a group or of every server sorts, and only what it tested (`pingRank`, made when it ended): a
+        // server tested alone never moves, and a server added later waits after the sorted ones.
+        if sortByPing, ts.contains(where: { model.pingRank[$0.name] != nil }) {
             out = ts.enumerated().sorted { a, b in
-                let (x, y) = (rank(a.element), rank(b.element))
+                let (x, y) = (model.pingRank[a.element.name] ?? Int.max, model.pingRank[b.element.name] ?? Int.max)
                 return x != y ? x < y : a.offset < b.offset
             }.map(\.element)
         }
@@ -108,7 +106,7 @@ struct TunnelsPage: View {
                         Text("No servers match.").font(TypeScale.body).foregroundStyle(Palette.inkSecondary.color)
                             .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, Space.xl)
                     }
-                    ForEach(groups) { group in groupView(group, titled: group.name != nil) }
+                    ForEach(groups) { group in groupView(group, titled: true) }
                 }
             }
         }
@@ -140,24 +138,16 @@ struct TunnelsPage: View {
         Panel {
             VStack(alignment: .leading, spacing: Space.s) {
                 HStack(spacing: Space.l) {
-                    Image(systemName: "checkmark.shield.fill")
-                        .font(.system(size: 40, weight: .regular))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(Color.white, Accent.gradient) // this symbol: the check is the first layer, the shield body the second
-                        .shadow(color: Accent.glow, radius: 6)
-                        .overlay(alignment: .top) {
-                            // A gloss on the upper half, like a lit glass shield.
-                            Image(systemName: "shield").font(.system(size: 40))
-                                .foregroundStyle(LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.05)], startPoint: .top, endPoint: .bottom))
-                                .allowsHitTesting(false)
-                        }
-                        .frame(width: 52)
-                        .accessibilityHidden(true)
+                    SwitchIcon(on: model.vpnOn, onSymbol: "checkmark.shield.fill", offSymbol: "shield.slash", whiteInside: true, size: 40).frame(width: 52)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(model.vpnOn ? "Connected" : "Disconnected").font(TypeScale.heading).foregroundStyle(Palette.ink.color)
-                        ConnectionLine(fallback: vpnSubtitle).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Text(cardState.title).font(TypeScale.heading).foregroundStyle(Palette.ink.color).contentTransition(.opacity)
+                        // The animation follows the state alone, so the timer under it ticks without one.
+                        if cardState.showsLine {
+                            ConnectionLine(fallback: vpnSubtitle).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
+                                .fixedSize(horizontal: false, vertical: true).id(cardState.title).transition(.opacity)
+                        }
                     }
+                    .animation(.easeOut(duration: 0.25), value: cardState.title)
                     Spacer(minLength: Space.m)
                     PendingToggle("Connection", isOn: vpnBinding, pending: model.pending.contains("vpn"))
                         .disabled(model.tunnels.isEmpty)
@@ -180,6 +170,16 @@ struct TunnelsPage: View {
         return model.summary
     }
 
+    /// The card's title, and whether a line goes under it: the clock while connected, nothing while connecting (the title
+    /// says it), the plain reason when it is on but not carrying traffic, the server it would use when it is off.
+    private var cardState: (title: String, showsLine: Bool) {
+        guard model.vpnOn else { return ("Disconnected", true) }
+        if model.health == .active { return ("Connected", true) }
+        let state = model.selectedTunnel?.state
+        if model.health == .notRunning || state == .connecting || state == .reconnecting { return ("Connecting", false) }
+        return ("Not connected", true) // failed, needs a sign-in, no server: the line says which
+    }
+
     /// Measures every server (connecting first if needed) and shows a time or "Timeout" on each row.
     private var testButton: some View {
         Button { Task { await model.testConnectivity() } } label: {
@@ -200,10 +200,10 @@ struct TunnelsPage: View {
     private var connectivityRow: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             HStack(spacing: Space.m) {
-                Image(systemName: "bolt").font(.system(size: 14)).frame(width: 18).foregroundStyle(Palette.inkSecondary.color).accessibilityHidden(true)
+                SwitchIcon(on: smartBinding.wrappedValue, onSymbol: "bolt.fill", offSymbol: "bolt.slash", size: 18).frame(width: 26)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Auto Select").font(TypeScale.body).foregroundStyle(Palette.ink.color)
-                    Text("Use the fastest server automatically.").font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
+                    Text("Uses the fastest server").font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
                 }
                 Spacer(minLength: Space.m)
                 SmartScopeMenu()
@@ -249,6 +249,8 @@ struct TunnelsPage: View {
     /// The group's name and what the provider reported, a button to fold it, the tunnel count, and the update and info buttons.
     @ViewBuilder private func groupHeader(_ group: Group, open: Bool) -> some View {
         let name = group.name ?? ""
+        let title = group.name ?? "Added Servers" // the servers added one by one are a group too
+        let testKey = group.name ?? AppModel.localGroup
         let updating = model.updatingGroups.contains(name)
         HStack(alignment: .center, spacing: Space.m) {
             Button { withAnimation(.easeInOut(duration: 0.15)) { model.toggleCollapsed(name) } } label: {
@@ -257,7 +259,7 @@ struct TunnelsPage: View {
                         .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 14)
                         .foregroundStyle(Palette.inkSecondary.color)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(name).font(TypeScale.heading).foregroundStyle(Palette.ink.color).lineLimit(1)
+                        Text(title).font(TypeScale.heading).foregroundStyle(Palette.ink.color).lineLimit(1)
                             .accessibilityAddTraits(.isHeader)
                         if let u = group.subscription?.usage { usageLine(u) }
                     }
@@ -266,21 +268,21 @@ struct TunnelsPage: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(name)
+            .accessibilityLabel(title)
             .accessibilityValue(open ? "Expanded" : "Collapsed")
-            .accessibilityHint("Shows or hides the servers of this subscription")
+            .accessibilityHint("Shows or hides the servers of this group")
+            Text("\(group.tunnels.count)").font(TypeScale.secondary).monospacedDigit()
+                .foregroundStyle(Palette.inkSecondary.color)
+                .padding(.horizontal, 9).frame(minWidth: 30, minHeight: 30) // as tall as the round buttons beside it
+                .glassCapsule()
+                .accessibilityLabel(plural(group.tunnels.count, "server"))
+            Button { Task { await model.testConnectivity(group: testKey) } } label: {
+                if model.testingGroups.contains(testKey) { ProgressView().controlSize(.small).roundGlass(30) }
+                else { Image(systemName: "waveform.path.ecg").font(.system(size: 14, weight: .regular)).roundGlass(30) }
+            }
+            .buttonStyle(.plain).disabled(!model.canTest(group.tunnels) || unavailable)
+            .help("Test the servers of this group").accessibilityLabel("Test \(title)")
             if let sub = group.subscription {
-                Text("\(group.tunnels.count)").font(TypeScale.secondary).monospacedDigit()
-                    .foregroundStyle(Palette.inkSecondary.color)
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .glassCapsule()
-                    .accessibilityLabel(plural(group.tunnels.count, "server"))
-                Button { Task { await model.testConnectivity(group: sub.name) } } label: {
-                    if model.testingGroups.contains(sub.name) { ProgressView().controlSize(.small).roundGlass(30) }
-                    else { Image(systemName: "waveform.path.ecg").font(.system(size: 14, weight: .regular)).roundGlass(30) }
-                }
-                .buttonStyle(.plain).disabled(!model.canTest(group.tunnels) || unavailable)
-                .help("Test the servers of this subscription").accessibilityLabel("Test \(sub.name)")
                 Button { update(sub.name) } label: {
                     ZStack {
                         if updating {
@@ -445,12 +447,6 @@ struct TunnelsPage: View {
                 .accessibilityValue(testWords(t) ?? label(t, selected: selected) ?? "")
                 .accessibilityHint("Use this server for all traffic that no rule names")
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-                Button { Task { await model.testConnectivity(only: t) } } label: {
-                    if model.testingOne.contains(t.name) { ProgressView().controlSize(.small).roundGlass(28) }
-                    else { Image(systemName: "waveform.path.ecg").font(.system(size: 13, weight: .semibold)).roundGlass(28) }
-                }
-                .buttonStyle(.plain).disabled(model.testingNames.contains(t.name))
-                .help("Test \(t.name)").accessibilityLabel("Test \(t.name)")
                 Button { editing = t } label: {
                     Image(systemName: "info.circle").font(.system(size: 13, weight: .semibold)).roundGlass(28)
                 }
@@ -479,7 +475,7 @@ struct TunnelsPage: View {
         case .reconnecting: return "Reconnecting"
         case .needsAuth: return "Needs sign-in"
         case .connected: return "Connected"
-        case .ready: return selected ? "Ready" : nil
+        case .ready: return nil // the selected server is ready by definition: nothing to say
         case .failed: return "Failed"
         }
     }

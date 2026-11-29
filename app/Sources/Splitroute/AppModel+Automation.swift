@@ -31,6 +31,7 @@ extension AppModel {
         sleepSuspended = true
         link.suspended = true // the saved switch stays on: the snapshot says off until the Mac wakes
         testResults = [:]
+        pingRank = [:]
         await changed()
         if Prefs.bool(Prefs.showDisconnectMessage, false) { Self.notify("Disconnected", "Splitroute disconnected because your Mac went to sleep.") }
     }

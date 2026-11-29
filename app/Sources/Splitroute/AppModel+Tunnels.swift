@@ -183,7 +183,7 @@ extension AppModel {
                 if !automatic { link?.retry("*") } // the user asked: tunnels that failed may be tried again
             }
             try store.setVPN(on: on)
-            if !on { testResults = [:] } // the tunnels stop running: the numbers no longer mean anything
+            if !on { testResults = [:]; pingRank = [:] } // the tunnels stop running: the numbers no longer mean anything
         } catch { errors["vpn"] = error.localizedDescription }
         await changed()
     }
@@ -285,7 +285,8 @@ extension AppModel {
         }
         guard let store, let every = try? store.tunnels(), !every.isEmpty, let link else { return }
         var all = one.map { o in every.filter { $0.name == o.name } } ?? every
-        if let group, let sub = try? store.subscriptions().first(where: { $0.name == group }) { all = every.filter { $0.subscriptionID == sub.id } }
+        if group == Self.localGroup { all = every.filter { $0.subscriptionID == nil } }
+        else if let group, let sub = try? store.subscriptions().first(where: { $0.name == group }) { all = every.filter { $0.subscriptionID == sub.id } }
         // A server another button is already testing is left to it: two tests of one server would race for its result.
         all = all.filter { !testingNames.contains($0.name) }
         guard !all.isEmpty else { return }
@@ -300,6 +301,7 @@ extension AppModel {
         let existing = Set(every.map(\.name))
         if one == nil && group == nil { testResults = testResults.filter { existing.contains($0.key) && !names.contains($0.key) } }
         else { for t in all { testResults[t.name] = nil } }
+        if one == nil { for n in names { pingRank[n] = nil } } // the order goes back while its test runs
         let (method, timeout) = (Self.testOptions.method, Self.testOptions.timeout)
         let isOpenVPN = Dictionary(uniqueKeysWithValues: all.map { ($0.coreID, $0.isOpenVPN) })
         let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.coreID, $0.name) })
@@ -367,6 +369,13 @@ extension AppModel {
                     }
                 }
                 if let next = ids.next() { group.addTask { await measure(next) } }
+            }
+        }
+        if one == nil {
+            // What was tested is sorted by its numbers: the fastest first, the ones that didn't answer last, ties in the stored order.
+            func ms(_ t: StoreTunnel) -> Int { if case .ms(let v)? = testResults[t.name] { return v }; return Int.max }
+            for (i, e) in all.enumerated().sorted(by: { ms($0.element) != ms($1.element) ? ms($0.element) < ms($1.element) : $0.offset < $1.offset }).enumerated() {
+                pingRank[e.element.name] = i
             }
         }
         if one == nil, group == nil, errors["test"] == nil, vpnOn { Task { await self.smartApplyAfterTest() } } // Auto Select: move to the fastest

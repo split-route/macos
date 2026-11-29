@@ -7,16 +7,18 @@ import SwiftUI
 struct ConnectionLine: View {
     @EnvironmentObject private var model: AppModel
     let fallback: String
+    /// Only the clock, without the server's name after it.
+    var timerOnly = false
 
     var body: some View {
         if model.health == .active, let since = model.connectedSince, let name = model.selectedTunnel?.name {
             // On the connection's own second, so each tick turns the figure over; off screen it doesn't tick.
             if model.settingsVisible {
                 TimelineView(.periodic(from: since, by: 1)) { ctx in
-                    Text("\(StatsData.uptime(ctx.date.timeIntervalSince(since))) - \(name)")
+                    Text(timerOnly ? StatsData.uptime(ctx.date.timeIntervalSince(since)) : "\(StatsData.uptime(ctx.date.timeIntervalSince(since))) - \(name)")
                 }
             } else {
-                Text("\(StatsData.uptime(Date().timeIntervalSince(since))) - \(name)")
+                Text(timerOnly ? StatsData.uptime(Date().timeIntervalSince(since)) : "\(StatsData.uptime(Date().timeIntervalSince(since))) - \(name)")
             }
         } else {
             Text(fallback)
