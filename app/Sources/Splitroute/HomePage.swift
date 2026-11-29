@@ -479,10 +479,11 @@ private struct DetailRow<Trailing: View>: View {
                     .contentTransition(.opacity).animation(.easeOut(duration: 0.2), value: label)
                 if skeleton {
                     RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Glass.control).frame(width: 110, height: 12)
-                        .frame(height: 20, alignment: .center)
+                        .frame(height: 20, alignment: .leading)
                 } else {
                 Text(value).font(mono ? .system(size: 14, weight: .semibold, design: .monospaced) : .custom(Fonts.family, size: 14).weight(.semibold))
                     .foregroundStyle(Palette.ink.color).lineLimit(1).minimumScaleFactor(mono ? 0.75 : 1).truncationMode(.tail) // one line, "…" at the end (an address may shrink a little first)
+                    .frame(height: 20, alignment: .leading) // the same height as the skeleton bar: the card does not jump when the address arrives
                 }
             }
             Spacer(minLength: Space.s)
@@ -640,6 +641,7 @@ private struct SpeedCard: View {
                         .frame(height: 18, alignment: .center)
                 }
             }
+            .frame(height: 18, alignment: .leading) // the blank bar and the figure are the same height
             .font(.custom(Fonts.family, size: 14).weight(.semibold)).monospacedDigit().foregroundStyle(Palette.ink.color)
         }
     }
@@ -829,6 +831,7 @@ private struct LatencyCard: View {
             if let value {
                 SlideText(value).font(.custom(Fonts.family, size: 14).weight(.semibold)).monospacedDigit().foregroundStyle(Palette.ink.color)
                     .opacity(test.running ? 0.4 : 1).animation(.easeOut(duration: 0.2), value: test.running)
+                    .frame(height: 20, alignment: .leading) // as tall as the blank bar: the card does not shrink when a result lands
             } else {
                 RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Glass.control).frame(width: 44, height: 12)
                     .frame(height: 20, alignment: .center)
