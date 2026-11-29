@@ -80,13 +80,45 @@ enum Fetch {
     }
 
     /// Downloads a subscription body. Errors name the host and never the rest of the address.
-    static func subscription(_ url: URL) async throws -> (body: String, usage: SubscriptionUsage?) {
+    static func subscription(_ url: URL, userAgent: String? = nil) async throws -> (body: String, usage: SubscriptionUsage?, title: String?) {
         // Panels pick the format by User-Agent: a generic one gets the link list.
-        let r = try await get(url, limit: maxSubscription)
+        let r = try await get(url, headers: userAgent.map { ["User-Agent": $0] } ?? [:], limit: maxSubscription)
         let host = url.host ?? "the server"
         guard r.status == 200 else { throw StoreError("\(host) answered HTTP \(r.status).") }
         guard let text = String(data: r.body, encoding: .utf8) else { throw StoreError("\(host) did not return text.") }
-        return (text, parseUserinfo(r.headers["subscription-userinfo"] ?? ""))
+        return (text, parseUserinfo(r.headers["subscription-userinfo"] ?? ""), title(from: r.headers))
+    }
+
+    /// The name a provider gives its subscription in the response headers: `profile-title` (plain, percent-encoded, or
+    /// `base64:` and the name in base64), else the file name of `content-disposition`. Nil when it says none.
+    static func title(from headers: [String: String]) -> String? {
+        func clean(_ s: String) -> String? { s.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
+        if var t = headers["profile-title"].flatMap(clean) {
+            if t.lowercased().hasPrefix("base64:") {
+                let b = String(t.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+                let padded = b + String(repeating: "=", count: (4 - b.count % 4) % 4)
+                guard let d = Data(base64Encoded: padded), let s = String(data: d, encoding: .utf8) else { return nil }
+                t = s
+            } else if let decoded = t.removingPercentEncoding { t = decoded }
+            return clean(t)
+        }
+        guard let cd = headers["content-disposition"] else { return nil }
+        var name: String?
+        for part in cd.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+            let lower = part.lowercased()
+            if lower.hasPrefix("filename*="), let v = part.split(separator: "=", maxSplits: 1).last {
+                // RFC 5987: charset'language'percent-encoded
+                let pieces = v.split(separator: "'", maxSplits: 2, omittingEmptySubsequences: false)
+                name = (pieces.count == 3 ? String(pieces[2]) : String(v)).removingPercentEncoding
+                break
+            }
+            if lower.hasPrefix("filename="), let v = part.split(separator: "=", maxSplits: 1).last {
+                name = String(v).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+            }
+        }
+        guard let name = name.flatMap(clean) else { return nil }
+        let stem = (name as NSString).deletingPathExtension
+        return clean(stem.isEmpty ? name : stem)
     }
 
     /// The Subscription-Userinfo header panels send: "upload=0; download=204300000000; total=400000000000; expire=1780000000".

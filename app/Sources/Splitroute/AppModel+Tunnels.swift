@@ -16,20 +16,18 @@ extension AppModel {
         return t
     }
 
+    func stored(id: Int64) throws -> StoreTunnel {
+        guard let t = try store?.tunnels().first(where: { $0.id == id }) else { throw StoreError("This server was removed.") }
+        return t
+    }
+
+    func subscriptionOptions(_ name: String) -> SubscriptionOptions { (try? subscription(name))?.options ?? SubscriptionOptions() }
+
     private func subscription(_ name: String) throws -> StoreSubscription {
         guard let s = try store?.subscriptions().first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
             throw StoreError("No subscription named \"\(name)\".")
         }
         return s
-    }
-
-    // MARK: Notes
-
-    /// Returns the reason it was refused, or nil.
-    func setNote(_ t: Tunnel, _ note: String) -> String? {
-        do { try store?.setNote(try stored(t.name).id, note) } catch { return error.localizedDescription }
-        reloadLocal()
-        return nil
     }
 
     // MARK: Credentials
@@ -65,18 +63,55 @@ extension AppModel {
         await followTunnel(t.name)
     }
 
-    /// Saves the edits of an OpenVPN server: the server it connects to in place of its profile's, and its credentials. A
-    /// changed server reconnects a running server (the service sees a different profile). `connect` also connects it.
-    /// Returns what is wrong, or nil.
-    func saveServerEdit(_ t: Tunnel, secrets: TunnelSecrets?, remember: Bool, serverOverride: String, connect: Bool) async -> String? {
-        let spec = serverOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-        do { _ = try OvpnProfile.parseServer(spec) } catch { return error.localizedDescription }
-        var moved: Int64?
+    /// The options of a proxy server as the edit dialog shows them; throws when the saved file can't be read (the hash
+    /// check refuses a file that changed on disk).
+    func serverOptions(_ t: Tunnel) throws -> ServerForm.Options {
+        let data = try files.tunnelSource(try stored(id: t.rowID))
+        guard let o = try JSONSerialization.jsonObject(with: data) as? ServerForm.Options else { throw StoreError("The saved options of this server aren't valid.") }
+        return o
+    }
+
+    /// Saves an edit of any server: its name, and for OpenVPN the server it connects to in place of its profile's and its
+    /// credentials, for a proxy server its options when `options` is given (nil: unchanged). The service checks new options
+    /// the way it checks an import, so a server it would refuse is refused here, not when the connection starts. A changed
+    /// OpenVPN server reconnects a running one; `connect` also connects it. Returns what is wrong, or nil.
+    func saveServer(_ t: Tunnel, name: String, kind: String, options: ServerForm.Options?, secrets: TunnelSecrets?, remember: Bool,
+                    serverOverride: String, connect: Bool) async -> String? {
+        if options != nil, serviceOutdated { return Self.outdatedService }
+        var located = false
         do {
-            let st = try stored(t.name)
-            if st.serverOverride != spec { try store?.setServerOverride(st.id, spec); moved = st.id }
+            guard let store else { throw StoreError("The settings database isn't open.") }
+            let st = try stored(id: t.rowID)
+            let spec = serverOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            if st.isOpenVPN, try OvpnProfile.parseServer(spec)?.port != nil {
+                throw StoreError("Enter the server's name or address only: the port stays the profile's.")
+            }
+            var source: (sha: String, remotes: [String], warning: String)?
+            var data: Data?
+            if !st.isOpenVPN, let options {
+                if let why = ServerForm.problem(kind, options) { throw StoreError(why) }
+                let parsed = try await ServiceClient.parseLinks(try ServerForm.wrapped(ServerForm.normalized(options)))
+                let (rows, datas) = try nodes(parsed)
+                guard rows.count == 1, rows[0].kind == kind else {
+                    throw StoreError(parsed.skipped?.first?.reason ?? "The engine can't run these options.")
+                }
+                source = (rows[0].sha, rows[0].remotes, rows[0].warning)
+                data = datas[0]
+            }
+            // The new options go beside the old file and are renamed in after the commit (the hash check refuses a file that
+            // doesn't match its stored hash), like a subscription update.
+            let staged = files.tunnelFile(st).appendingPathExtension("new")
+            defer { try? FileManager.default.removeItem(at: staged) }
+            try store.updateTunnel(st.id, name: name, kind: source == nil ? nil : kind, serverOverride: st.isOpenVPN ? spec : nil, source: source) {
+                if let data { try files.writePrivate(data, to: staged) }
+            }
+            if data != nil { _ = try FileManager.default.replaceItemAt(files.tunnelFile(st), withItemAt: staged) }
+            located = (source != nil && source?.remotes != st.remotes) || (st.isOpenVPN && st.serverOverride != spec)
         } catch { return error.localizedDescription }
-        if connect {
+        if t.protocolName != "openvpn" {
+            link?.retry(t.coreID) // a server that failed on its old options is tried again with the new ones
+            await changed()
+        } else if connect {
             await connectTunnel(t, secrets: secrets, remember: remember)
         } else if let secrets, t.isActive {
             await answerCredentials(t, secrets: secrets, remember: remember)
@@ -84,7 +119,7 @@ extension AppModel {
             if let secrets { keep(secrets, for: t, remember: remember) }
             await changed()
         }
-        if let moved { Task { await self.locateServers([moved]) } } // the server it points to changed (the service has the snapshot now)
+        if located { Task { await self.locateServers([t.rowID]) } } // the snapshot that holds the new address has gone out
         return nil
     }
 
@@ -233,9 +268,16 @@ extension AppModel {
                     url: Prefs.validTestURL(UserDefaults.standard.string(forKey: Prefs.testURL) ?? "") ?? Prefs.defaultTestURL)
     }
 
-    /// Measures every server, one server (`one`), or the servers of one subscription (`group`).
+    /// What an older service can't do (the protocols added since it was built): said plainly, not as its "isn't supported".
+    static let outdatedService = "The service is older than this app and doesn't know all its protocols. Restart it (Settings → General → Restart service), or reinstall the app's service."
+
+    /// Whether a Test button for these servers can be pressed: not while every one of them is under test already (by it or
+    /// by another button).
+    func canTest(_ ts: [Tunnel]) -> Bool { ts.contains { !testingNames.contains($0.name) } }
+
+    /// Measures every server, one server (`one`), or the servers of one subscription (`group`). Each button runs by itself,
+    /// beside the others, up to `testSlots` requests at once.
     func testConnectivity(only one: Tunnel? = nil, group: String? = nil) async {
-        guard !testing else { return }
         errors["test"] = nil
         if serviceOutdated {
             errors["test"] = "The service is older than this app and can't run this test. Restart it (Settings → General → Restart service), or reinstall the app's service."
@@ -244,15 +286,26 @@ extension AppModel {
         guard let store, let every = try? store.tunnels(), !every.isEmpty, let link else { return }
         var all = one.map { o in every.filter { $0.name == o.name } } ?? every
         if let group, let sub = try? store.subscriptions().first(where: { $0.name == group }) { all = every.filter { $0.subscriptionID == sub.id } }
+        // A server another button is already testing is left to it: two tests of one server would race for its result.
+        all = all.filter { !testingNames.contains($0.name) }
         guard !all.isEmpty else { return }
-        testing = true
-        defer { testing = false }
-        if one == nil && group == nil { testResults = [:] } else { for t in all { testResults[t.name] = nil } } // a part: the others keep their numbers
+        let names = Set(all.map(\.name))
+        testingNames.formUnion(names)
+        if let one { testingOne.insert(one.name) } else if let group { testingGroups.insert(group) } else { testingAll = true }
+        defer {
+            testingNames.subtract(names)
+            if let one { testingOne.remove(one.name) } else if let group { testingGroups.remove(group) } else { testingAll = false }
+        }
+        // The numbers of what is tested go; the others keep theirs (a test of one server leaves the rest as they were).
+        let existing = Set(every.map(\.name))
+        if one == nil && group == nil { testResults = testResults.filter { existing.contains($0.key) && !names.contains($0.key) } }
+        else { for t in all { testResults[t.name] = nil } }
         let (method, timeout) = (Self.testOptions.method, Self.testOptions.timeout)
         let isOpenVPN = Dictionary(uniqueKeysWithValues: all.map { ($0.coreID, $0.isOpenVPN) })
         let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.coreID, $0.name) })
         // TCP and ping time the server itself, outside the tunnel: no engine, no sessions, nothing to switch on.
         let direct = method != .connect
+        var loadedAll = false
         if !direct {
             if !vpnOn {
                 await setVPN(true)
@@ -263,21 +316,36 @@ extension AppModel {
                     return
                 }
             }
+            // Only an OpenVPN server needs loading for a test (a session of its own; the proxies are always loaded). Loading
+            // them opens a session for every OpenVPN server, so a test of a proxy server never does it: the others would
+            // show "Needs sign-in" for no reason.
             let openVPN = all.filter(\.isOpenVPN)
-            link.loadAll = true
-            await changed()
-            // Wait for each OpenVPN session to come up, fail or ask for a sign-in.
-            for _ in 0..<50 where openVPN.contains(where: { ![.connected, .failed, .needsAuth].contains(service?.tunnels[$0.coreID]?.state) }) {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                await refreshStatus()
+            if !openVPN.isEmpty {
+                loadAllUsers += 1
+                loadedAll = true
+                link.loadAll = true
+                await changed()
+                // Wait for each OpenVPN session to come up, fail or ask for a sign-in.
+                for _ in 0..<50 where openVPN.contains(where: { ![.connected, .failed, .needsAuth].contains(service?.tunnels[$0.coreID]?.state) }) {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    await refreshStatus()
+                }
             }
         }
-        defer { if !direct { Task { link.loadAll = false; await changed() } } } // the extra sessions go away
-        // One call per tunnel, a few at a time (the service's own width), so each result shows when it is in
+        defer {
+            if loadedAll {
+                loadAllUsers -= 1
+                if loadAllUsers == 0 { Task { link.loadAll = false; await changed() } } // the extra sessions go away
+            }
+        }
+        // One call per tunnel, a few at a time (shared by every Test button: `testSlots`), so each result shows when it is in
         // instead of when the slowest one is. A preset address goes to OpenVPN tunnels as "none": the service then uses
         // an IP address, because a name would be looked up through the selected tunnel.
         var ids = all.map(\.coreID).makeIterator()
         let measure: @Sendable (String) async -> (String, WireTest?, Error?) = { id in
+            await Self.testSlots.acquire()
+            defer { Task { await Self.testSlots.release() } }
+            if Task.isCancelled { return (id, nil, CancellationError()) }
             let address = Self.testOptions.address(openVPN: isOpenVPN[id] == true)
             do { return (id, try await ServiceClient.test([id], method: method.rawValue, url: address, timeout: timeout)[id], nil) } catch { return (id, nil, error) }
         }
@@ -287,7 +355,7 @@ extension AppModel {
                 // The connection was turned off in the middle of the test: stop, and don't record the answers it caused.
                 if !direct && !vpnOn || r?.error == Self.vpnOffMessage { group.cancelAll(); break }
                 if let err {
-                    errors["test"] = err.localizedDescription
+                    if !(err is CancellationError) { errors["test"] = err.localizedDescription }
                     group.cancelAll()
                     break
                 }
@@ -303,6 +371,49 @@ extension AppModel {
         }
         if one == nil, group == nil, errors["test"] == nil, vpnOn { Task { await self.smartApplyAfterTest() } } // Auto Select: move to the fastest
     }
+
+    /// Tests a proxy server with the options in the edit dialog, saved or not. They go to the service as one more server for
+    /// the length of the test (its own ID, nothing stored) and are dropped after, so the real server is never touched.
+    func testDraft(_ t: Tunnel, kind: String, options: ServerForm.Options) async -> TunnelTest {
+        if serviceOutdated { return .failed("Service too old", detail: "Restart the service (Settings → General), then test again.") }
+        guard let link else { return .failed("Not ready", detail: nil) }
+        let data: Data, wire: WireTunnel
+        do {
+            let draft = ServerForm.normalized(options)
+            if let why = ServerForm.problem(kind, draft) { return .failed("Not valid", detail: why) }
+            let parsed = try await ServiceClient.parseLinks(try ServerForm.wrapped(draft))
+            let (rows, datas) = try nodes(parsed)
+            guard rows.count == 1, rows[0].kind == kind else { return .failed("Not valid", detail: parsed.skipped?.first?.reason ?? "The engine can't run these options.") }
+            data = datas[0]
+            wire = WireTunnel(id: "t\(t.rowID)-trial", name: "Trial \(t.rowID)", protocol: kind, options: try JSONDecoder().decode(JSONValue.self, from: data), needsAuth: false)
+        } catch { return .failed("Not valid", detail: error.localizedDescription) }
+        // `testing` stays off: it is the Servers page's own test state (its spinners and disabled buttons), and this test
+        // is the dialog's; it writes no `testResults` either, so the rows don't change.
+        let (method, timeout) = (Self.testOptions.method, Self.testOptions.timeout)
+        if method == .connect, !vpnOn {
+            await setVPN(true)
+            guard errors["vpn"] == nil, await awaitEngine() else { return .failed("Not connected", detail: errors["vpn"] ?? "It didn't connect, so there is nothing to test.") }
+        }
+        link.trial = wire
+        await changed()
+        defer { Task { link.trial = nil; await changed() } } // the extra server goes away
+        // The service wants it at once, but the engine takes it up after the settle time (a restart), and the status can't
+        // say when: a loaded server that isn't the selected one reads "disconnected" like an unloaded one. So give the restart
+        // a moment, and try again when the answer is a failure other than a timeout: the engine may not have it yet.
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        var last: TunnelTest = .failed("Failed", detail: nil)
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 1_000_000_000); await refreshStatus() }
+            do {
+                guard let r = try await ServiceClient.test([wire.id], method: method.rawValue, url: Self.testOptions.address(openVPN: false), timeout: timeout)[wire.id] else { continue }
+                if let why = r.error { last = .failed(why, detail: r.detail?.nilIfEmpty) } else { return .ms(r.ms ?? 0) }
+                if why(last) == "Timeout" { return last }
+            } catch { return .failed("Failed", detail: error.localizedDescription) }
+        }
+        return last
+    }
+
+    private func why(_ t: TunnelTest) -> String { if case .failed(let w, _) = t { return w }; return "" }
 
     // MARK: Adding
 
@@ -341,36 +452,51 @@ extension AppModel {
 
     /// Imports share links or a subscription. `url` is kept as a subscription (named `name`, or by its host); `text` is
     /// pasted links, a subscription body or one address. Nodes the engine can't run are skipped with a reason.
-    func addTunnels(text: String?, url: String?, name: String?) async -> Result<AddResult, Error> {
+    func addTunnels(text: String?, url: String?, name: String?, options: SubscriptionOptions = SubscriptionOptions(),
+                    allowAddress: Bool = true, singleName: String? = nil) async -> Result<AddResult, Error> {
         busy = true
         defer { busy = false }
+        if serviceOutdated { return .failure(StoreError(Self.outdatedService)) }
         do {
             guard let store else { throw StoreError("The settings database isn't open.") }
+            if let why = options.problem { throw StoreError(why) }
             var raw = url?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             var body = text ?? ""
             if raw == nil, Fetch.looksLikeURL(body.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                guard allowAddress else { throw StoreError("That is a subscription address: add it in the Subscription tab.") }
                 raw = body.trimmingCharacters(in: .whitespacesAndNewlines)
                 body = ""
             }
             var u: URL?
             var usage: SubscriptionUsage?
+            var providerTitle: String?
             if let raw {
                 u = try Fetch.checkSubscriptionURL(raw)
-                (body, usage) = try await Fetch.subscription(u!)
+                (body, usage, providerTitle) = try await Fetch.subscription(u!, userAgent: options.userAgent.nilIfEmpty)
             }
-            let parsed: WireNodes
+            var parsed: WireNodes
             do { parsed = try await ServiceClient.parseLinks(body) } catch let ServiceError.failed(m) where u != nil {
                 throw StoreError("\(u?.host ?? "The server") did not return a subscription: \(m)")
             }
+            if u != nil {
+                let offered = parsed.nodes.count
+                parsed.nodes = options.shaping(parsed.nodes) // the filter, the maximum and the forced settings
+                if offered > 0, parsed.nodes.isEmpty { throw StoreError("The filter keeps none of the \(offered) servers \(u?.host ?? "the provider") sent.") }
+            }
             var res = AddResult(added: 0, skipped: parsed.skipped, group: nil)
-            let (rows, datas) = try nodes(parsed)
+            var (rows, datas) = try nodes(parsed)
             guard !rows.isEmpty else { return .success(res) } // nothing to store; the sheet shows why each was skipped
-            let (sub, added) = try store.addTunnels(rows, subscription: u.map { _ in name?.nilIfEmpty ?? u?.host ?? "Subscription" })
+            if rows.count == 1, u == nil, let one = singleName?.nilIfEmpty { rows[0].name = one } // a file with one server is named by the file
+            // The name: what was typed, else the one after # in the address, else what the provider says, else its host.
+            let fragment = u?.fragment?.removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let groupName = name?.nilIfEmpty ?? fragment ?? providerTitle ?? u?.host ?? "Subscription"
+            let (sub, added) = try store.addTunnels(rows, subscription: u.map { _ in groupName })
             do {
                 for (i, t) in added.enumerated() { try files.writeTunnelSource(t, datas[i]) }
                 if let sub, let u {
                     try files.writeSubscriptionURL(sub.id, u.absoluteString)
                     files.saveUsage(sub.id, usage)
+                    if options != SubscriptionOptions() { try store.setSubscriptionOptions(sub.id, options) }
                     res.group = sub.name
                 }
             } catch {
@@ -386,6 +512,34 @@ extension AppModel {
         } catch {
             return .failure(error)
         }
+    }
+
+    /// Adds a server made by hand (the Add dialog's Manual tab): checked and stored like an import. Returns the reason it
+    /// can't be added, or nil.
+    func addManualServer(name: String, kind: String, options: ServerForm.Options) async -> String? {
+        busy = true
+        defer { busy = false }
+        if serviceOutdated { return Self.outdatedService }
+        var newID: Int64?
+        do {
+            guard let store else { throw StoreError("The settings database isn't open.") }
+            let draft = ServerForm.normalized(options)
+            if let why = ServerForm.problem(kind, draft) { throw StoreError(why) }
+            let parsed = try await ServiceClient.parseLinks(try ServerForm.wrapped(draft))
+            var (rows, datas) = try nodes(parsed)
+            guard rows.count == 1, rows[0].kind == kind else { throw StoreError(parsed.skipped?.first?.reason ?? "The engine can't run these options.") }
+            rows[0].name = name
+            let added = try store.addTunnels(rows).tunnels[0]
+            do { try files.writeTunnelSource(added, datas[0]) } catch {
+                try? store.removeTunnel(added.id)
+                files.removeTunnelFiles(added.id)
+                throw error
+            }
+            newID = added.id
+        } catch { return error.localizedDescription }
+        await changed()
+        if let id = newID { Task { await self.locateServers([id]) } }
+        return nil
     }
 
     /// The nodes as rows and the bytes of the options file each row's hash covers.
@@ -405,8 +559,8 @@ extension AppModel {
 
     // MARK: Removing and renaming
 
-    func removeTunnel(_ name: String) async {
-        errors["tunnel:\(name)"] = await attempt {
+    func removeTunnel(_ name: String) async -> String? {
+        await attempt {
             guard let store = self.store else { return }
             let t = try self.stored(name)
             try store.removeTunnel(t.id) // refuses while a list uses it or it is selected and connected
@@ -422,8 +576,6 @@ extension AppModel {
             try self.store?.renameTunnel(t.id, to: new) // credentials and session state are keyed by the row: nothing moves
         }
     }
-
-    func tunnelLogs(_ name: String) async -> [String] { (try? await ServiceClient.logs()) ?? [] }
 
     // MARK: Subscriptions
 
@@ -449,9 +601,33 @@ extension AppModel {
         } catch { return .failure(error) }
     }
 
+    /// What an update would find with this address and these options, without changing anything: the edit dialog's test of
+    /// settings that aren't saved. Throws the reason it would fail (the same messages as an update).
+    func previewGroup(_ name: String, url: String?, options: SubscriptionOptions) async throws -> (kept: Int, offered: Int) {
+        if let why = options.problem { throw StoreError(why) }
+        let sub = try subscription(name)
+        guard let raw = url?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? files.subscriptionURL(sub.id) else {
+            throw StoreError("The saved address of this subscription can't be read; set it again.")
+        }
+        let u = try Fetch.checkSubscriptionURL(raw)
+        let body = try await Fetch.subscription(u, userAgent: options.userAgent.nilIfEmpty).body
+        let parsed: WireNodes
+        do { parsed = try await ServiceClient.parseLinks(body) } catch let ServiceError.failed(m) {
+            throw StoreError("\(u.host ?? "The server") did not return a subscription: \(m)")
+        }
+        let offered = parsed.nodes.count
+        let kept = options.shaping(parsed.nodes).count
+        guard kept > 0 else {
+            throw StoreError(offered > 0 ? "The filter keeps none of the \(offered) servers \(u.host ?? "the provider") sent."
+                                         : "\(u.host ?? "The server") returned no server this app can run.")
+        }
+        return (kept, offered)
+    }
+
     /// Renames a subscription and/or replaces its address (checked like a new one, downloaded by the next update).
     /// A new address drops the old usage report and error: they belong to the old one. Returns the reason when it refuses.
-    func editGroup(_ name: String, newName: String?, url: String?) async -> String? {
+    func editGroup(_ name: String, newName: String?, url: String?, options: SubscriptionOptions? = nil) async -> String? {
+        var optionsChanged = false
         let e = await attempt {
             guard let store = self.store else { return }
             let sub = try self.subscription(name)
@@ -471,8 +647,15 @@ extension AppModel {
                 self.files.saveUsage(sub.id, nil)
                 try? store.setSubscriptionError(sub.id, "")
             }
+            if let options, options != sub.options {
+                try store.setSubscriptionOptions(sub.id, options)
+                optionsChanged = true
+            }
         }
-        if e == nil, let n = newName, !n.isEmpty, n != name { renameCollapsed(name, to: n) }
+        var current = name
+        if e == nil, let n = newName, !n.isEmpty, n != name { renameCollapsed(name, to: n); current = n }
+        // The options apply to what the provider sends, so the subscription is downloaded again now.
+        if e == nil, optionsChanged { Task { await self.updateGroup(current) } }
         return e
     }
 
@@ -511,13 +694,19 @@ extension AppModel {
             return StoreError(message)
         }
         let body: String, usage: SubscriptionUsage?
-        do { (body, usage) = try await Fetch.subscription(u) } catch { throw fail(error.localizedDescription) }
-        let parsed: WireNodes
+        let options = sub.options
+        do { (body, usage, _) = try await Fetch.subscription(u, userAgent: options.userAgent.nilIfEmpty) } catch { throw fail(error.localizedDescription) }
+        var parsed: WireNodes
         do { parsed = try await ServiceClient.parseLinks(body) } catch let ServiceError.failed(m) {
             throw fail("\(u.host ?? "The server") did not return a subscription: \(m)")
         }
+        let offered = parsed.nodes.count
+        parsed.nodes = options.shaping(parsed.nodes) // the filter, the maximum and the forced settings
         let (rows, datas) = try nodes(parsed)
-        guard !rows.isEmpty else { throw fail("\(u.host ?? "The server") returned no server this app can run; nothing was changed.") }
+        guard !rows.isEmpty else {
+            throw fail(offered > 0 ? "The filter keeps none of the \(offered) servers \(u.host ?? "the provider") sent; nothing was changed."
+                                   : "\(u.host ?? "The server") returned no server this app can run; nothing was changed.")
+        }
         // The subscription may have been removed, or its address replaced, during the download.
         guard (try? subscription(name)) != nil else { throw StoreError("No such subscription.") }
         guard files.subscriptionURL(sub.id) == raw else { throw StoreError("The address changed during the download; update again.") }
@@ -531,7 +720,9 @@ extension AppModel {
         for (i, r) in rows.enumerated() {
             if let j = match[i] {
                 let old = existing[j]
-                if old.sha != r.sha || old.warning != r.warning || old.remotes != r.remotes {
+                // A server the person edited is left alone unless the provider's own version of it changed.
+                let changed = old.origin.isEmpty ? (old.sha != r.sha || old.warning != r.warning || old.remotes != r.remotes) : old.origin != r.sha
+                if changed {
                     var u = r
                     u.id = old.id
                     u.name = old.name
@@ -597,7 +788,7 @@ extension AppModel {
             }
         }
         pass { r, t in Store.cleanName(r.name).caseInsensitiveCompare(t.name) == .orderedSame }
-        pass { r, t in r.kind == t.kind && r.sha == t.sha }
+        pass { r, t in r.kind == t.kind && r.sha == (t.origin.isEmpty ? t.sha : t.origin) }
         pass { r, t in
             let base = Store.cleanName(r.name).lowercased() + " "
             let name = t.name.lowercased()
@@ -674,6 +865,9 @@ extension Tunnel {
         case "wireguard": return "WireGuard"
         case "hysteria": return "Hysteria"
         case "ssh": return "SSH"
+        case "socks": return "SOCKS"
+        case "http": return "HTTP"
+        case "snell": return "Snell"
         default: return protocolName
         }
     }

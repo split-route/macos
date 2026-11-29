@@ -217,11 +217,11 @@ final class StoreTests: XCTestCase {
         XCTAssertTrue(c.blockQUIC); XCTAssertTrue(c.blockSTUN); XCTAssertFalse(c.blockIPv6)
         XCTAssertEqual(c.tlsFingerprint, "chrome")
         let t = try XCTUnwrap(try s.tunnels().first)
-        XCTAssertEqual([t.sha, t.name, t.note, t.country], [sha, "Work", "mine", "DE"])
+        XCTAssertEqual([t.sha, t.name, t.country, t.origin], [sha, "Work", "DE", ""])
         XCTAssertEqual(t.subscriptionID, 4)
         XCTAssertTrue(t.needsAuth)
         let columns = try s.queue.read { db in try ["tunnels", "lists", "entries"].map { try db.columns(in: $0).map(\.name) } }
-        XCTAssertFalse(columns[0].contains("auto_connect") || columns[0].contains("scripts") || columns[0].contains("profile_sha256"))
+        XCTAssertFalse(columns[0].contains("auto_connect") || columns[0].contains("scripts") || columns[0].contains("profile_sha256") || columns[0].contains("note"))
         XCTAssertFalse(columns[1].contains("note") || columns[2].contains("note"))
         try s.setActiveProfile("Other")
         XCTAssertEqual(try s.importLines("L"), ["full:example.com"], "entries and their list survive")
@@ -475,6 +475,56 @@ final class StoreTests: XCTestCase {
         let (match, used) = AppModel.match(rows, to: existing)
         XCTAssertEqual(match, [0, 1, 2, nil], "by name, by the suffix an import adds, by identical options")
         XCTAssertEqual(used, [true, true, true])
+    }
+
+    @MainActor func testAnEditedSubscriptionServerKeepsItsOriginAndTheEditSurvivesAnUpdate() throws {
+        let s = try newStore()
+        let a = String(repeating: "a", count: 64), b = String(repeating: "b", count: 64)
+        let t = try s.addTunnels([tunnel("A", sha: a)], subscription: "Provider").tunnels[0]
+        var staged = false
+        try s.updateTunnel(t.id, name: "Mine", source: (b, ["new.example.com:443"], "")) { staged = true }
+        var e = try XCTUnwrap(try s.tunnels().first)
+        XCTAssertTrue(staged)
+        XCTAssertEqual([e.name, e.sha, e.origin, e.remotes.first], ["Mine", b, a, "new.example.com:443"])
+        try s.updateTunnel(t.id, name: "Mine", source: (String(repeating: "c", count: 64), ["x:1"], ""))
+        e = try XCTUnwrap(try s.tunnels().first)
+        XCTAssertEqual(e.origin, a, "a second edit keeps the provider's hash it came from")
+        try s.updateTunnel(t.id, name: "Mine", source: (a, ["example.com:443"], ""))
+        XCTAssertEqual(try XCTUnwrap(try s.tunnels().first).origin, "", "back to the provider's version: nothing to remember")
+        // A server with no subscription has no origin to keep.
+        let own = try s.addTunnels([tunnel("Own", sha: a)]).tunnels[0]
+        try s.updateTunnel(own.id, name: "Own", source: (b, ["o:1"], ""))
+        XCTAssertEqual(try s.tunnels().first { $0.id == own.id }?.origin, "")
+        // The matching for an update uses the provider's hash, so a renamed and edited server is still the same server.
+        let edited = [StoreTunnel(id: 1, name: "Mine", kind: "vless", sha: b, remotes: [], origin: a)]
+        XCTAssertEqual(AppModel.match([tunnel("Provider's name", sha: a)], to: edited).match, [0])
+    }
+
+    func testACaseOnlyChangeOfAnAddressKeepsTheCountry() throws {
+        let s = try newStore()
+        var t = tunnel("A")
+        t.remotes = ["Host.Example.COM:443"]
+        let (sub, ts) = try s.addTunnels([t], subscription: "Provider")
+        try s.setCountries([ts[0].id: "XC"], at: 5)
+        // A provider that randomizes the case of its names on every download: the same host, so the same country.
+        var u = ts[0]
+        u.sha = String(repeating: "d", count: 64)
+        u.remotes = ["hOST.eXAMPLE.com:443"]
+        _ = try s.sync(subscription: sub!.id, Store.Sync(update: [u])) { _ in }
+        XCTAssertEqual(try s.tunnels().first?.country, "XC")
+        try s.updateTunnel(ts[0].id, name: "A", source: (String(repeating: "e", count: 64), ["HOST.example.com:443"], ""))
+        XCTAssertEqual(try s.tunnels().first?.country, "XC", "an edit that only changes case keeps it too")
+        u.sha = String(repeating: "f", count: 64)
+        u.remotes = ["other.example.com:443"]
+        _ = try s.sync(subscription: sub!.id, Store.Sync(update: [u])) { _ in }
+        XCTAssertEqual(try s.tunnels().first?.country, "", "another host clears it until the service answers")
+    }
+
+    func testRenamingToATakenNameIsRefusedAndStoresNothing() throws {
+        let s = try newStore()
+        let ts = try s.addTunnels([tunnel("A"), tunnel("B")]).tunnels
+        XCTAssertThrowsError(try s.updateTunnel(ts[1].id, name: "a", source: (String(repeating: "d", count: 64), ["z:1"], "")))
+        XCTAssertEqual(try s.tunnels().map(\.sha), [String(repeating: "a", count: 64), String(repeating: "a", count: 64)], "the options change rolled back with the name")
     }
 
     // MARK: Files and secrets

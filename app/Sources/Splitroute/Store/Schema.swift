@@ -463,5 +463,23 @@ ALTER TABLE entries DROP COLUMN note;
 CREATE INDEX lists_tunnel ON lists (tunnel_id);
 CREATE INDEX tunnels_subscription ON tunnels (subscription_id);
 """#,
+#"""
+-- Server notes are gone: the edit dialog replaced them. A subscription's server the person edited keeps the hash of the
+-- provider's version it came from, so an update can tell the provider's change from the person's own ('' = never edited).
+ALTER TABLE tunnels DROP COLUMN note;
+ALTER TABLE tunnels ADD COLUMN origin_sha256 TEXT NOT NULL DEFAULT '' CHECK (origin_sha256 = '' OR length(origin_sha256) = 64);
+"""#,
+#"""
+-- What a subscription does with what its provider sends: the User-Agent it asks with, how many servers it keeps, which
+-- names it keeps (case-insensitive regular expressions), and three settings it forces on every server ('' leaves the
+-- provider's, 'on' and 'off' set them). All are applied when it is updated.
+ALTER TABLE subscriptions ADD COLUMN user_agent     TEXT    NOT NULL DEFAULT '' CHECK (length(user_agent) <= 200);
+ALTER TABLE subscriptions ADD COLUMN max_servers    INTEGER NOT NULL DEFAULT 0 CHECK (max_servers BETWEEN 0 AND 10000);
+ALTER TABLE subscriptions ADD COLUMN include_filter TEXT    NOT NULL DEFAULT '' CHECK (length(include_filter) <= 200);
+ALTER TABLE subscriptions ADD COLUMN exclude_filter TEXT    NOT NULL DEFAULT '' CHECK (length(exclude_filter) <= 200);
+ALTER TABLE subscriptions ADD COLUMN udp_relay      TEXT    NOT NULL DEFAULT '' CHECK (udp_relay IN ('', 'on', 'off'));
+ALTER TABLE subscriptions ADD COLUMN allow_insecure TEXT    NOT NULL DEFAULT '' CHECK (allow_insecure IN ('', 'on', 'off'));
+ALTER TABLE subscriptions ADD COLUMN tcp_fast_open  TEXT    NOT NULL DEFAULT '' CHECK (tcp_fast_open IN ('', 'on', 'off'));
+"""#,
     ]
 }

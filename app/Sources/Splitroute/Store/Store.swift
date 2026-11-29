@@ -22,8 +22,9 @@ struct StoreTunnel: Equatable, Identifiable {
     var warning = ""
     /// OpenVPN only: "host" or "host:port" used in place of the profile's remote lines. Empty: the profile's.
     var serverOverride = ""
-    /// A short note the person wrote.
-    var note = ""
+    /// A subscription's server the person edited: the hash of the provider's version it came from, so an update tells the
+    /// provider's change from the person's own. Empty: never edited.
+    var origin = ""
     /// Where the server is (two-letter code, "" unknown) and when the service last answered (seconds since 1970; 0 never).
     var country = ""
     var countryAt = 0
@@ -38,6 +39,45 @@ struct StoreSubscription: Equatable, Identifiable {
     var name: String
     var lastError: String
     var updatedAt: String
+    var options = SubscriptionOptions()
+}
+
+/// A setting a subscription forces on every server: the provider's own, on, or off.
+enum Forced: String, CaseIterable {
+    case provider = "", on, off
+    var title: String { self == .provider ? "Default" : self == .on ? "On" : "Off" }
+}
+
+/// What a subscription does with what its provider sends, at every update.
+struct SubscriptionOptions: Equatable {
+    /// Asked with instead of the app's own (some panels give another format to another client); empty: the app's.
+    var userAgent = ""
+    /// The most servers kept (the first ones, after the filter); 0: all.
+    var maxServers = 0
+    /// Case-insensitive regular expressions on a server's name: it must match `include` (when set) and not `exclude`.
+    var include = ""
+    var exclude = ""
+    var udpRelay = Forced.provider
+    var allowInsecure = Forced.provider
+    var tcpFastOpen = Forced.provider
+
+    /// Why a filter can't be used, or nil.
+    var problem: String? {
+        for (what, pattern) in [("include", include), ("exclude", exclude)] where !pattern.isEmpty {
+            if (try? NSRegularExpression(pattern: pattern)) == nil { return "The \(what) filter isn't a valid regular expression." }
+        }
+        return nil
+    }
+
+    /// Whether a server of this name is kept.
+    func keeps(_ name: String) -> Bool {
+        func matches(_ pattern: String) -> Bool {
+            guard !pattern.isEmpty, let re = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return false }
+            return re.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
+        }
+        if !include.isEmpty && !matches(include) { return false }
+        return exclude.isEmpty || !matches(exclude)
+    }
 }
 
 /// An import's download state (Go: store.ImportState).

@@ -241,7 +241,16 @@ private struct GlassSheetBackground: View {
     var body: some View { Backdrop(material: .hudWindow, darkness: scheme == .dark ? 0.55 : 1.0) }
 }
 
+/// The edit dialog's: the window's own blur with less shade, so the window behind shows through it.
+private struct LightGlassSheetBackground: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View { Backdrop(material: .hudWindow, darkness: scheme == .dark ? 0.2 : 0.55) }
+}
+
 extension View {
+    /// A dialog on the same blurred backdrop as the window's content, on every system version.
+    func blurSheet() -> some View { presentationBackground { LightGlassSheetBackground() } }
+
     /// A dialog on liquid glass like the window, in the look the app has (light, dark or the system's).
     @ViewBuilder
     func glassSheet() -> some View {

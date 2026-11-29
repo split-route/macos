@@ -313,7 +313,7 @@ enum ServiceError: LocalizedError, Equatable {
 /// Client for the service's control socket: one JSON request, one JSON response per connection.
 enum ServiceClient {
     /// The service revision this app needs (Go: api.APIRevision).
-    static let requiredAPIRev = 20
+    static let requiredAPIRev = 21
 
     #if DEBUG
     /// Debug builds: SPLITROUTE_SOCKET points the app at a fake service.

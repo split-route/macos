@@ -135,8 +135,8 @@ extension AppModel {
         let pool = Self.smartPool(all, active: me, scope: scope, failedAt: failedAt, now: now)
         var results: [String: Int] = [:]
         // The rows show these numbers as a manual test would, and sorting by ping applies once the check is done.
-        testing = true
-        defer { testing = false }
+        smartTesting = true
+        defer { smartTesting = false }
         await withTaskGroup(of: (String, TunnelTest).self) { group in
             var it = pool.makeIterator()
             for _ in 0..<8 { if let t = it.next() { group.addTask { (t.name, await Self.measure(t.coreID)) } } }

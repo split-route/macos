@@ -10,12 +10,9 @@ struct TunnelsPage: View {
     private var query: Binding<String> { Binding(get: { model.searches["servers"] ?? "" }, set: { model.searches["servers"] = $0 }) }
     /// An OpenVPN profile chosen in the Add servers dialog, handed to the profile dialog.
     @State private var profileFile: ProfileChoice?
-    @State private var promptFor: Tunnel?
-    @State private var renaming: Tunnel?
-    @State private var noting: Tunnel?
-    @State private var logsFor: Tunnel?
-    @State private var confirmRemove: Tunnel?
+    @State private var editing: Tunnel?
     @State private var editingGroup: Subscription?
+    @State private var failure: FailureNotice?
     @AppStorage(Prefs.sortByPing) private var sortByPing = true
 
     private var unavailable: Bool { model.connError != nil || model.tunnelList?.unavailable != nil }
@@ -61,7 +58,7 @@ struct TunnelsPage: View {
     /// the display changes; the stored order doesn't. The order goes back when the next test starts or the VPN stops.
     private func ordered(_ ts: [Tunnel]) -> [Tunnel] {
         var out = ts
-        if sortByPing, !model.testing, !model.testResults.isEmpty {
+        if sortByPing, !model.testingAll, model.testingGroups.isEmpty, !model.testResults.isEmpty { // a single server's test doesn't move the list
             func rank(_ t: Tunnel) -> Int {
                 if case .ms(let ms)? = model.testResults[t.name] { return ms }
                 return Int.max
@@ -116,24 +113,15 @@ struct TunnelsPage: View {
             }
         }
         .sheet(isPresented: $importing) {
-            ImportTunnelsSheet(openProfile: { file in
+            AddServersSheet(openProfile: { file in
                 importing = false
                 DispatchQueue.main.async { profileFile = ProfileChoice(url: file) }
             }).environmentObject(model).glassSheet()
         }
         .sheet(item: $profileFile) { choice in AddTunnelSheet(initialFile: choice.url).environmentObject(model).glassSheet() }
-        .sheet(item: $promptFor) { t in EditServerSheet(tunnel: t).environmentObject(model).glassSheet() }
-        .sheet(item: $renaming) { t in RenameTunnelSheet(tunnel: t).environmentObject(model).glassSheet() }
-        .sheet(item: $noting) { t in ServerNoteSheet(tunnel: t).environmentObject(model).glassSheet() }
-        .sheet(item: $logsFor) { t in TunnelLogSheet(tunnel: t).environmentObject(model).glassSheet() }
-        .sheet(item: $editingGroup) { g in SubscriptionEditSheet(subscription: g).environmentObject(model).glassSheet() }
-        .confirmationDialog("Remove \(confirmRemove?.name ?? "")?", isPresented: Binding(
-            get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }
-        ), presenting: confirmRemove) { t in
-            Button("Remove", role: .destructive) { Task { await model.removeTunnel(t.name) } }
-        } message: { _ in
-            Text("The server and its saved credentials are deleted. Keep the profile or link if you want to add it again.")
-        }
+        .sheet(item: $editing) { t in EditServerSheet(tunnel: t).environmentObject(model).blurSheet() }
+        .sheet(item: $failure) { FailureSheet(notice: $0).blurSheet() }
+        .sheet(item: $editingGroup) { g in SubscriptionEditSheet(subscription: g).environmentObject(model).blurSheet() }
     }
 
     // MARK: The switch
@@ -196,13 +184,13 @@ struct TunnelsPage: View {
     private var testButton: some View {
         Button { Task { await model.testConnectivity() } } label: {
             SwiftUI.Group {
-                if model.testing { ProgressView().controlSize(.small) }
-                else { Image(systemName: "gauge.with.dots.needle.67percent").font(.system(size: 14, weight: .medium)).foregroundStyle(Palette.ink.color) }
+                if model.testingAll { ProgressView().controlSize(.small) }
+                else { Image(systemName: "waveform.path.ecg").font(.system(size: 14, weight: .medium)).foregroundStyle(Palette.ink.color) }
             }
             .frame(width: 38, height: 38).contentShape(Circle())
         }
         .buttonStyle(.plain).toolbarCircleGlass()
-        .disabled(model.testing || unavailable || model.tunnels.isEmpty)
+        .disabled(!model.canTest(model.tunnels) || unavailable)
         .help("Test every server").accessibilityLabel("Test servers")
         .accessibilityHint("Connects if needed, then measures a request through each running server.")
     }
@@ -288,9 +276,10 @@ struct TunnelsPage: View {
                     .glassCapsule()
                     .accessibilityLabel(plural(group.tunnels.count, "server"))
                 Button { Task { await model.testConnectivity(group: sub.name) } } label: {
-                    Image(systemName: "gauge.with.dots.needle.67percent").font(.system(size: 14, weight: .regular)).roundGlass(30)
+                    if model.testingGroups.contains(sub.name) { ProgressView().controlSize(.small).roundGlass(30) }
+                    else { Image(systemName: "waveform.path.ecg").font(.system(size: 14, weight: .regular)).roundGlass(30) }
                 }
-                .buttonStyle(.plain).disabled(model.testing || unavailable)
+                .buttonStyle(.plain).disabled(!model.canTest(group.tunnels) || unavailable)
                 .help("Test the servers of this subscription").accessibilityLabel("Test \(sub.name)")
                 Button { update(sub.name) } label: {
                     ZStack {
@@ -388,7 +377,9 @@ struct TunnelsPage: View {
     private func update(_ name: String) {
         Task {
             await model.updateGroup(name)
-            let ok = model.error("group:\(name)") == nil
+            let why = model.error("group:\(name)")
+            let ok = why == nil
+            if let why { failure = FailureNotice(title: "Couldn't update \(name)", message: why) } // only this button's update: scheduled ones stay quiet
             withAnimation { updated[name] = ok }
             NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                                  userInfo: [.announcement: ok ? "Updated \(name)" : "Update of \(name) failed", .priority: NSAccessibilityPriorityLevel.high.rawValue])
@@ -409,7 +400,7 @@ struct TunnelsPage: View {
     }
 
     private func select(_ t: Tunnel) {
-        Task { if await model.selectTunnel(t) { promptFor = t } }
+        Task { if await model.selectTunnel(t) { editing = t } }
     }
 
     @ViewBuilder private func row(_ t: Tunnel) -> some View {
@@ -435,9 +426,6 @@ struct TunnelsPage: View {
                             }
                             Text(detail(t)).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
                                 .monospacedDigit().lineLimit(2)
-                            if !t.note.isEmpty {
-                                Text(t.note).font(TypeScale.secondary).italic().foregroundStyle(Palette.inkSecondary.color).lineLimit(2).help(t.note)
-                            }
                         }
                         .layoutPriority(-1)
                         Spacer(minLength: Space.m)
@@ -458,24 +446,16 @@ struct TunnelsPage: View {
                 .accessibilityHint("Use this server for all traffic that no rule names")
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
                 Button { Task { await model.testConnectivity(only: t) } } label: {
-                    Image(systemName: "gauge.with.dots.needle.67percent").font(.system(size: 13, weight: .semibold)).roundGlass(28)
+                    if model.testingOne.contains(t.name) { ProgressView().controlSize(.small).roundGlass(28) }
+                    else { Image(systemName: "waveform.path.ecg").font(.system(size: 13, weight: .semibold)).roundGlass(28) }
                 }
-                .buttonStyle(.plain).disabled(model.testing)
+                .buttonStyle(.plain).disabled(model.testingNames.contains(t.name))
                 .help("Test \(t.name)").accessibilityLabel("Test \(t.name)")
-                Menu {
-                    if t.protocolName == "openvpn" { Button("Edit…") { promptFor = t } }
-                    Button("Show Log…") { logsFor = t }
-                    Button(t.note.isEmpty ? "Add Note…" : "Edit Note…") { noting = t }
-                    Button("Rename…") { renaming = t }
-                    Divider()
-                    Button("Remove…", role: .destructive) { confirmRemove = t }
-                } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 13, weight: .semibold)).roundGlass(28)
+                Button { editing = t } label: {
+                    Image(systemName: "info.circle").font(.system(size: 13, weight: .semibold)).roundGlass(28)
                 }
-                .menuStyle(.button).buttonStyle(.plain) // the label draws its own glass; the borderless style flattened it
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("More for \(t.name)")
+                .buttonStyle(.plain)
+                .help("Edit \(t.name)").accessibilityLabel("Edit \(t.name)")
             }
             if t.state == .failed, let e = t.error { NoteLine(.error, e) }
             if t.state == .reconnecting, let e = t.error { NoteLine(.warning, e) }
@@ -522,317 +502,6 @@ struct TunnelsPage: View {
     }
 }
 
-/// Edits an OpenVPN server: its sign-in (username, password, private key password, saved in the Keychain if asked) and
-/// the server it connects to in place of the profile's, like the server override of OpenVPN's own app. It is also what
-/// opens when a server needs its credentials to connect.
-struct EditServerSheet: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    let tunnel: Tunnel
-    @State private var secrets = TunnelSecrets()
-    @State private var remember = true
-    @State private var server = ""
-    @State private var error: String?
-    @State private var working = false
-
-    private var asksForCredentials: Bool { tunnel.needsAuth || tunnel.keyEncrypted || tunnel.need == "key" }
-    /// Connecting needs the credentials the profile asks for.
-    private var canConnect: Bool { !working && (!asksForCredentials || !secrets.isEmpty) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.l) {
-            header
-            Panel {
-                if tunnel.needsAuth {
-                    FormRow("Username") { TextField("Username", text: $secrets.username).labelsHidden().fieldBox().frame(maxWidth: 280) }
-                    Hairline()
-                    FormRow("Password") { SecureField("Password", text: $secrets.password).labelsHidden().fieldBox().frame(maxWidth: 280) }
-                    Hairline()
-                }
-                if tunnel.keyEncrypted || tunnel.need == "key" {
-                    FormRow("Key password", detail: "Opens the profile's private key.") {
-                        SecureField("Private key password", text: $secrets.keyPassword).labelsHidden().fieldBox().frame(maxWidth: 280)
-                    }
-                    Hairline()
-                }
-                FormRow("Server", detail: "Replaces the server in the profile. Leave it empty to use the profile's.") {
-                    TextField("Server", text: $server, prompt: Text(tunnel.remotes?.first ?? "host:port")).labelsHidden()
-                        .font(.system(size: 12.5, design: .monospaced)).fieldBox().frame(maxWidth: 280)
-                        .accessibilityLabel("Server override")
-                }
-                if asksForCredentials {
-                    Hairline()
-                    FormRow("Save in the Keychain") {
-                        Toggle("Save in the Keychain", isOn: $remember).labelsHidden().toggleStyle(.switch).tint(Accent.color)
-                    }
-                }
-            }
-            if asksForCredentials {
-                Label("Credentials are sent to the service to connect and kept in its memory only while the server is on.", systemImage: "lock.fill")
-                    .font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color).fixedSize(horizontal: false, vertical: true)
-            }
-            if let error { NoteLine(.error, error) }
-            HStack(spacing: Space.s) {
-                Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(OutlineButtonStyle()).keyboardShortcut(.cancelAction)
-                if !tunnel.isActive {
-                    Button("Save") { Task { await save(connect: false) } }.buttonStyle(OutlineButtonStyle()).disabled(working)
-                }
-                Button(tunnel.isActive ? "Save" : "Connect") { Task { await save(connect: !tunnel.isActive) } }
-                    .buttonStyle(SolidButtonStyle()).keyboardShortcut(.defaultAction)
-                    .opacity(tunnel.isActive || canConnect ? 1 : 0.45).disabled(!tunnel.isActive && !canConnect || working)
-            }
-        }
-        .padding(Space.xl)
-        .frame(width: 520)
-        .font(TypeScale.body)
-        .foregroundStyle(Palette.ink.color)
-        .onAppear {
-            secrets = SavedCredentials.load(tunnel.rowID) ?? TunnelSecrets()
-            server = tunnel.serverOverride
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: Space.m) {
-            ZStack {
-                AccentSurface(RoundedRectangle(cornerRadius: Radius.row + 2, style: .continuous))
-                Image(systemName: "lock.shield").font(.system(size: 19, weight: .medium)).foregroundStyle(Color.white)
-            }
-            .frame(width: 42, height: 42)
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Edit \(tunnel.name)").font(TypeScale.title).lineLimit(1)
-                Text("OpenVPN, \(tunnel.serverOverride.nilIfEmpty ?? tunnel.remotes?.first ?? "no server")")
-                    .font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color).lineLimit(1)
-            }
-        }
-    }
-
-    private func save(connect: Bool) async {
-        working = true
-        defer { working = false }
-        let s: TunnelSecrets? = asksForCredentials && !secrets.isEmpty ? secrets : nil
-        error = await model.saveServerEdit(tunnel, secrets: s, remember: remember, serverOverride: server, connect: connect)
-        if error == nil { dismiss() }
-    }
-}
-
-struct RenameTunnelSheet: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    let tunnel: Tunnel
-    @State private var name = ""
-    @State private var error: String?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Form {
-                TextField("Name", text: $name).onSubmit { Task { await save() } }
-            }
-            .formStyle(.grouped)
-            SheetButtons(error: error) {
-                Button("Cancel", role: .cancel) { dismiss() }.buttonStyle(OutlineButtonStyle()).keyboardShortcut(.cancelAction)
-                Button("Rename") { Task { await save() } }
-                    .buttonStyle(SolidButtonStyle()).keyboardShortcut(.defaultAction)
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name == tunnel.name)
-            }
-        }
-        .frame(width: 400)
-        .onAppear { name = tunnel.name }
-    }
-
-    private func save() async {
-        error = await model.renameTunnel(tunnel.name, to: name.trimmingCharacters(in: .whitespaces))
-        if error == nil { dismiss() }
-    }
-}
-
-struct TunnelLogSheet: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    let tunnel: Tunnel
-    @State private var lines: [String] = []
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                Text(lines.isEmpty ? "No log yet." : lines.joined(separator: "\n"))
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-            }
-            .background(Color(nsColor: .textBackgroundColor))
-            SheetButtons {
-                Button("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
-                }
-                Button("Done") { dismiss() }.buttonStyle(SolidButtonStyle()).keyboardShortcut(.defaultAction)
-            }
-        }
-        .frame(width: 640, height: 420)
-        .task {
-            while !Task.isCancelled {
-                lines = await model.tunnelLogs(tunnel.name)
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-        }
-    }
-}
-
-/// Edits a subscription: its name and address, and removing it with its tunnels.
-struct SubscriptionEditSheet: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    let subscription: Subscription
-    @State private var name = ""
-    @State private var url = ""
-    @State private var savedURL: String?  // nil while it is being read
-    @State private var error: String?
-    @State private var working = false
-    @State private var confirmRemove = false
-
-    private var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
-    private var trimmedURL: String { url.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var changed: Bool {
-        guard let savedURL else { return false }
-        return trimmedName != subscription.name || trimmedURL != savedURL
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.l) {
-            header
-            VStack(alignment: .leading, spacing: Space.m) {
-                labeled("Name") {
-                    TextField("Name", text: $name, prompt: Text("Subscription")).labelsHidden().fieldBox()
-                        .accessibilityLabel("Name")
-                }
-                labeled("Address", trailing: AnyView(
-                    Button { copyAddress() } label: { Label("Copy", systemImage: "doc.on.doc").font(TypeScale.secondary) }
-                        .buttonStyle(.plain).foregroundStyle(Palette.inkSecondary.color)
-                        .disabled(savedURL == nil).accessibilityLabel("Copy the address")
-                )) {
-                    TextField("Address", text: $url, prompt: Text(savedURL == nil ? "Reading…" : "https://"), axis: .vertical)
-                        .labelsHidden().lineLimit(3...6).font(.system(size: 12, design: .monospaced))
-                        .fieldBox().disabled(savedURL == nil)
-                        .accessibilityLabel("Subscription address")
-                }
-                if trimmedURL.hasPrefix("http://") {
-                    NoteLine(.error, "Subscriptions must use https://, because the address carries your token.")
-                } else {
-                    Label("The address carries your token. It stays on this Mac, where only the service can read it, and saving it downloads nothing: use the update button.", systemImage: "lock.fill")
-                        .labelStyle(NoteLabelStyle())
-                }
-            }
-            dangerZone
-            if let error { NoteLine(.error, error) }
-            HStack(spacing: Space.s) {
-                Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(OutlineButtonStyle()).keyboardShortcut(.cancelAction)
-                Button("Save") { Task { await save() } }
-                    .buttonStyle(SolidButtonStyle()).keyboardShortcut(.defaultAction)
-                    .opacity(canSave ? 1 : 0.45).disabled(!canSave)
-            }
-        }
-        .padding(Space.xl)
-        .frame(width: 520)
-        .font(TypeScale.body)
-        .foregroundStyle(Palette.ink.color)
-        .task {
-            name = subscription.name
-            switch await model.groupURL(subscription.name) {
-            case .success(let u): url = u; savedURL = u
-            case .failure(let e): error = e.localizedDescription
-            }
-        }
-        .confirmationDialog("Remove \(subscription.name)?", isPresented: $confirmRemove) {
-            Button("Remove subscription", role: .destructive) { Task { await remove() } }
-        } message: {
-            Text("Its \(plural(subscription.tunnels, "server")) and the saved address are deleted. A rule that uses one of them must be moved to another server first.")
-        }
-    }
-
-    private var canSave: Bool { changed && !trimmedName.isEmpty && !trimmedURL.isEmpty && !working }
-
-    private var header: some View {
-        HStack(spacing: Space.m) {
-            ZStack {
-                AccentSurface(RoundedRectangle(cornerRadius: Radius.row + 2, style: .continuous))
-                Image(systemName: "antenna.radiowaves.left.and.right").font(.system(size: 18, weight: .medium)).foregroundStyle(Color.white)
-            }
-            .frame(width: 42, height: 42)
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Edit subscription").font(TypeScale.title)
-                Text(subtitle).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color).lineLimit(1)
-            }
-        }
-    }
-
-    /// "15 servers, updated 2 hours ago".
-    private var subtitle: String {
-        var parts = [plural(subscription.tunnels, "server")]
-        if let d = parseGoTime(subscription.updatedAt) { parts.append("updated \(relative(d))") }
-        return parts.joined(separator: ", ")
-    }
-
-    private func labeled<C: View>(_ title: String, trailing: AnyView? = nil, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title).font(TypeScale.bodyStrong)
-                Spacer()
-                if let trailing { trailing }
-            }
-            content()
-        }
-    }
-
-    /// Removing is apart from the fields, in its own panel, and asks again.
-    private var dangerZone: some View {
-        Panel {
-            FormRow("Remove subscription", detail: "Deletes its \(plural(subscription.tunnels, "server")) and the saved address.") {
-                Button("Remove…", role: .destructive) { confirmRemove = true }
-                    .buttonStyle(OutlineButtonStyle()).foregroundStyle(Palette.danger.color).disabled(working)
-            }
-        }
-    }
-
-    private func copyAddress() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(url, forType: .string)
-    }
-
-    private func save() async {
-        working = true
-        defer { working = false }
-        error = await model.editGroup(subscription.name,
-                                      newName: trimmedName != subscription.name ? trimmedName : nil,
-                                      url: trimmedURL != savedURL ? trimmedURL : nil)
-        if error == nil { dismiss() }
-    }
-
-    private func remove() async {
-        working = true
-        defer { working = false }
-        error = await model.removeGroup(subscription.name)
-        if error == nil { dismiss() }
-    }
-}
-
-
-/// A line of small print with its icon at the start.
-private struct NoteLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            configuration.icon.font(.system(size: 10)).foregroundStyle(Palette.inkSecondary.color)
-            configuration.title.font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-
 /// A chosen .ovpn file, carried with the sheet that imports it.
 struct ProfileChoice: Identifiable {
     let id = UUID()
@@ -863,37 +532,5 @@ enum LatencyFilter: String, CaseIterable {
         case .under500: return ms < 500
         default: return true
         }
-    }
-}
-
-/// Edits a server's note (up to 200 characters).
-struct ServerNoteSheet: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    let tunnel: Tunnel
-    @State private var note = ""
-    @State private var error: String?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: Space.s) {
-                Text("Note for \(tunnel.name)").font(TypeScale.bodyStrong).lineLimit(1)
-                TextField("Note", text: $note, prompt: Text("What this server is for").foregroundColor(.secondary), axis: .vertical)
-                    .labelsHidden().textFieldStyle(.plain).multilineTextAlignment(.leading).lineLimit(1...4).fieldBox().onSubmit(save)
-                Text("\(note.count) of 200").font(TypeScale.secondary).foregroundStyle(note.count > 200 ? Palette.danger.color : Palette.inkSecondary.color).monospacedDigit()
-            }
-            .padding(Space.xl)
-            SheetButtons(error: error) {
-                Button("Cancel", role: .cancel) { dismiss() }.buttonStyle(OutlineButtonStyle()).keyboardShortcut(.cancelAction)
-                Button("Save", action: save).buttonStyle(SolidButtonStyle()).keyboardShortcut(.defaultAction).disabled(note.count > 200)
-            }
-        }
-        .frame(width: 420)
-        .onAppear { note = tunnel.note }
-    }
-
-    private func save() {
-        error = model.setNote(tunnel, note)
-        if error == nil { dismiss() }
     }
 }

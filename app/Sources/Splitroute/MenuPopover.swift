@@ -109,11 +109,11 @@ struct MenuPopover: View {
                 .accessibilityLabel("Server")
                 Button { Task { await model.testConnectivity() } } label: {
                     Group {
-                        if model.testing { ProgressView().controlSize(.small) } else { Image(systemName: "gauge.with.dots.needle.67percent").font(.system(size: 11, weight: .semibold)) }
+                        if model.testingAll { ProgressView().controlSize(.small) } else { Image(systemName: "waveform.path.ecg").font(.system(size: 11, weight: .semibold)) }
                     }
                     .foregroundStyle(Palette.ink.color).roundGlass(26)
                 }
-                .buttonStyle(.plain).disabled(model.testing || names.isEmpty)
+                .buttonStyle(.plain).disabled(!model.canTest(model.tunnels) || names.isEmpty)
                 .help("Test every server's latency").accessibilityLabel("Test servers")
             }
         }

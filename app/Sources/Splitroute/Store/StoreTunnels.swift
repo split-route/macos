@@ -5,7 +5,7 @@ import GRDB
 // options) is a 0600 file (Secrets), checked against `sha` before it is sent to the service.
 
 extension Store {
-    private static let tunnelColumns = "id, name, kind, source_sha256, remotes, needs_auth, key_encrypted, subscription_id, warning, server_override, note, country, country_at"
+    private static let tunnelColumns = "id, name, kind, source_sha256, remotes, needs_auth, key_encrypted, subscription_id, warning, server_override, origin_sha256, country, country_at"
 
     private static func tunnel(_ r: Row) -> StoreTunnel {
         let remotes: String = r["remotes"]
@@ -13,7 +13,7 @@ extension Store {
                            remotes: remotes.isEmpty ? [] : remotes.components(separatedBy: "\n"),
                            needsAuth: (r["needs_auth"] as Int) == 1, keyEncrypted: (r["key_encrypted"] as Int) == 1,
                            subscriptionID: r["subscription_id"], warning: r["warning"],
-                           serverOverride: r["server_override"], note: r["note"],
+                           serverOverride: r["server_override"], origin: r["origin_sha256"],
                            country: r["country"], countryAt: r["country_at"])
     }
 
@@ -32,17 +32,17 @@ extension Store {
         }
     }
 
-    /// A short note on a server; at most 200 characters, no control characters.
-    func setNote(_ id: Int64, _ note: String) throws {
-        let clean = String(note.unicodeScalars.map { $0.value < 0x20 ? " " : Character($0) }).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.unicodeScalars.count <= 200 else { throw StoreError("A note can be at most 200 characters.") }
-        try queue.write { try $0.execute(sql: "UPDATE tunnels SET note = ? WHERE id = ?", arguments: [clean, id]) }
-    }
-
     func subscriptions() throws -> [StoreSubscription] {
         try queue.read { db in
-            try Row.fetchAll(db, sql: "SELECT id, name, last_error, updated_at FROM subscriptions ORDER BY id").map {
-                StoreSubscription(id: $0["id"], name: $0["name"], lastError: $0["last_error"], updatedAt: $0["updated_at"])
+            try Row.fetchAll(db, sql: """
+                SELECT id, name, last_error, updated_at, user_agent, max_servers, include_filter, exclude_filter, udp_relay, allow_insecure, tcp_fast_open
+                FROM subscriptions ORDER BY id
+                """).map {
+                var s = StoreSubscription(id: $0["id"], name: $0["name"], lastError: $0["last_error"], updatedAt: $0["updated_at"])
+                s.options = SubscriptionOptions(userAgent: $0["user_agent"], maxServers: $0["max_servers"], include: $0["include_filter"], exclude: $0["exclude_filter"],
+                                                udpRelay: Forced(rawValue: $0["udp_relay"]) ?? .provider, allowInsecure: Forced(rawValue: $0["allow_insecure"]) ?? .provider,
+                                                tcpFastOpen: Forced(rawValue: $0["tcp_fast_open"]) ?? .provider)
+                return s
             }
         }
     }
@@ -151,6 +151,40 @@ extension Store {
         }
     }
 
+    /// Saves an edit in one transaction: the name, and when given the OpenVPN server override and a proxy server's options
+    /// (hash, remotes, warning). A subscription's server keeps the hash it came with in `origin_sha256`, so the next update
+    /// leaves the edit alone unless the provider changed that server. `files` runs before the commit (it writes the new
+    /// options beside the old file); if it throws nothing is stored.
+    func updateTunnel(_ id: Int64, name: String, kind: String? = nil, serverOverride: String? = nil,
+                      source: (sha: String, remotes: [String], warning: String)? = nil, files: () throws -> Void = {}) throws {
+        let clean = Store.cleanName(name)
+        do {
+            try queue.write { db in
+                guard let old = try Row.fetchOne(db, sql: "SELECT source_sha256, remotes, subscription_id, origin_sha256 FROM tunnels WHERE id = ?", arguments: [id]) else {
+                    throw StoreError("No such server.")
+                }
+                let now = Store.stamp()
+                try db.execute(sql: "UPDATE tunnels SET name = ?, updated_at = ? WHERE id = ?", arguments: [clean, now, id])
+                if let kind { try db.execute(sql: "UPDATE tunnels SET kind = ? WHERE id = ?", arguments: [kind, id]) }
+                if let serverOverride { try db.execute(sql: "UPDATE tunnels SET server_override = ? WHERE id = ?", arguments: [serverOverride, id]) }
+                if let s = source, s.sha != (old["source_sha256"] as String) {
+                    let origin: String = old["origin_sha256"]
+                    let from = (old["subscription_id"] as Int64?) == nil ? "" : (origin.isEmpty ? old["source_sha256"] as String : origin)
+                    let remotes = s.remotes.joined(separator: "\n")
+                    let moved = remotes.lowercased() != (old["remotes"] as String).lowercased()
+                    try db.execute(sql: """
+                        UPDATE tunnels SET source_sha256 = ?, origin_sha256 = ?, remotes = ?, warning = ?,
+                            country = CASE WHEN ? THEN '' ELSE country END, country_at = CASE WHEN ? THEN 0 ELSE country_at END
+                        WHERE id = ?
+                        """, arguments: [s.sha, from == s.sha ? "" : from, remotes, s.warning, moved, moved, id])
+                }
+                try files()
+            }
+        } catch let e as DatabaseError where e.extendedResultCode == .SQLITE_CONSTRAINT_UNIQUE {
+            throw StoreError("A server with that name already exists.")
+        }
+    }
+
     // MARK: Subscriptions
 
     func listsUsing(subscription id: Int64) throws -> [String] {
@@ -187,6 +221,21 @@ extension Store {
         }
     }
 
+    /// At most 200 characters the way SQLite counts them (code points, not what a person sees as one letter), which is what the CHECKs allow.
+    static func clip(_ s: String) -> String { String(String.UnicodeScalarView(s.unicodeScalars.prefix(200))) }
+
+    func setSubscriptionOptions(_ id: Int64, _ o: SubscriptionOptions) throws {
+        if let why = o.problem { throw StoreError(why) }
+        try queue.write {
+            try $0.execute(sql: """
+                UPDATE subscriptions SET user_agent = ?, max_servers = ?, include_filter = ?, exclude_filter = ?, udp_relay = ?, allow_insecure = ?, tcp_fast_open = ?
+                WHERE id = ?
+                """, arguments: [Store.clip(o.userAgent), min(max(o.maxServers, 0), 10000), Store.clip(o.include), Store.clip(o.exclude),
+                                 o.udpRelay.rawValue, o.allowInsecure.rawValue, o.tcpFastOpen.rawValue, id])
+            guard $0.changesCount > 0 else { throw StoreError("No such subscription.") }
+        }
+    }
+
     func renameSubscription(_ id: Int64, to name: String) throws {
         do {
             try queue.write {
@@ -203,6 +252,7 @@ extension Store {
         try queue.write { try $0.execute(sql: "UPDATE subscriptions SET last_error = ? WHERE id = ?", arguments: [String(message.prefix(300)), id]) }
     }
 
+    // Host names don't differ by case, and some providers randomize it on every download: a case-only change keeps the country.
     /// The change an update makes to a subscription's tunnels. `update` holds tunnels with their IDs; only the hash, the
     /// remotes and the warning change, so lists and the selected tunnel keep pointing at them.
     struct Sync {
@@ -231,8 +281,8 @@ extension Store {
                 // sides of an UPDATE see the old row, so `remotes` below is still the previous address list.)
                 let remotes = t.remotes.joined(separator: "\n")
                 try db.execute(sql: """
-                    UPDATE tunnels SET source_sha256 = ?, remotes = ?, warning = ?, updated_at = ?,
-                        country = CASE WHEN remotes = ? THEN country ELSE '' END, country_at = CASE WHEN remotes = ? THEN country_at ELSE 0 END
+                    UPDATE tunnels SET source_sha256 = ?, origin_sha256 = '', remotes = ?, warning = ?, updated_at = ?,
+                        country = CASE WHEN lower(remotes) = lower(?) THEN country ELSE '' END, country_at = CASE WHEN lower(remotes) = lower(?) THEN country_at ELSE 0 END
                     WHERE id = ? AND subscription_id = ?
                     """, arguments: [t.sha, remotes, t.warning, now, remotes, remotes, t.id, id])
             }

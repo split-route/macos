@@ -140,8 +140,6 @@ struct Tunnel: Identifiable, Equatable {
     var need: String?
     var localIP: String?
     var since: String?
-    /// Set by the person: a short note.
-    var note = ""
     /// Where the server is (two-letter code), looked up by the service; empty when unknown or behind a CDN.
     var country = ""
     var id: String { name }
@@ -262,8 +260,8 @@ extension TunnelTest {
             if let detail, !detail.isEmpty { return detail }
             switch why {
             case "Timeout": return "No answer from this server within 5 seconds."
-            case "Needs sign-in": return "This server needs its credentials: use the ... menu, then Credentials."
-            default: return "The engine stopped this server without saying why. Open the ... menu, then Show Log."
+            case "Needs sign-in": return "This server needs its credentials: open its edit button (the i), then sign in."
+            default: return "The engine stopped this server without saying why. Open its edit button (the i), then Show Log."
             }
         }
     }

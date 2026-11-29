@@ -141,16 +141,17 @@ struct SelectMenu<Value: Hashable>: View {
         HStack(spacing: 6) {
             if titleDot, let dot, let selected { Circle().fill(dot(selected)).frame(width: compact ? 7 : 8, height: compact ? 7 : 8) }
             titleText
+            // The arrow points down and turns up while the list is open.
             Image(systemName: "chevron.down")
                 .font(.system(size: compact ? 9 : 10, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .rotationEffect(.degrees(open ? 180 : 0))
                 .animation(.easeOut(duration: 0.15), value: open)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(open ? 0.1 : 0)))
-        .contentShape(Rectangle())
+        .padding(.horizontal, compact ? 10 : 13)
+        .padding(.vertical, compact ? 4 : 6)
+        .glassCapsule()
+        .contentShape(Capsule())
     }
 
     /// One line that hugs its text, cut with … only when it would be wider than `maxTitleWidth`. (A frame with a maximum
@@ -327,8 +328,10 @@ func parseGoTime(_ s: String?) -> Date? {
     return d
 }
 
-func relative(_ d: Date) -> String {
-    RelativeDateTimeFormatter().localizedString(for: d, relativeTo: Date())
+/// "2 hours ago", "in 3 days"; "just now" within a few seconds either way (a stamp made a moment ago can read as a moment ahead).
+func relative(_ d: Date, now: Date = Date()) -> String {
+    if abs(d.timeIntervalSince(now)) < 5 { return "just now" }
+    return RelativeDateTimeFormatter().localizedString(for: d, relativeTo: now)
 }
 
 func plural(_ n: Int, _ one: String, _ many: String? = nil) -> String {

@@ -13,6 +13,8 @@ final class ServiceLink {
 
     /// Set while a connectivity test runs: the service loads every tunnel, OpenVPN ones included.
     var loadAll = false
+    /// A server being tried with options that aren't saved (the edit dialog's Test): sent as one more server, never stored.
+    var trial: WireTunnel?
     /// Set while the Mac sleeps with "Disconnect on sleep": the snapshot says the VPN is off, the saved switch isn't touched.
     var suspended = false
     /// Whether the engine counts the bytes it carries. Always on (there is no setting): the engine counts what it carries for Statistics and Home.
@@ -47,16 +49,16 @@ final class ServiceLink {
     }
 
     /// What the snapshot needs from the main actor: the retry and load-all asks and the credentials in use.
-    private func inputs() throws -> (retry: Set<String>, loadAll: Bool, suspended: Bool, recordStats: Bool, credentials: [Int64: TunnelSecrets]) {
+    private func inputs() throws -> (retry: Set<String>, loadAll: Bool, suspended: Bool, recordStats: Bool, credentials: [Int64: TunnelSecrets], trial: WireTunnel?) {
         var creds: [Int64: TunnelSecrets] = [:]
         for t in try store.tunnels() where t.isOpenVPN { if let c = credentials(t.id) { creds[t.id] = c } }
-        return (retry, loadAll, suspended, recordStats, creds)
+        return (retry, loadAll, suspended, recordStats, creds, trial)
     }
 
     /// The snapshot, built here (tests, and anything that must be synchronous).
     func snapshot() throws -> Snapshot {
         let i = try inputs()
-        let built = try Self.build(store: store, files: files, retry: i.retry, loadAll: i.loadAll, suspended: i.suspended, recordStats: i.recordStats, credentials: i.credentials)
+        let built = try Self.build(store: store, files: files, retry: i.retry, loadAll: i.loadAll, suspended: i.suspended, recordStats: i.recordStats, credentials: i.credentials, trial: i.trial)
         problems = built.problems
         sentCredentials = built.sent
         return built.snapshot
@@ -68,7 +70,7 @@ final class ServiceLink {
         let i = try inputs()
         let (store, files) = (self.store, self.files)
         let built = try await Task.detached(priority: .userInitiated) {
-            try ServiceLink.build(store: store, files: files, retry: i.retry, loadAll: i.loadAll, suspended: i.suspended, recordStats: i.recordStats, credentials: i.credentials)
+            try ServiceLink.build(store: store, files: files, retry: i.retry, loadAll: i.loadAll, suspended: i.suspended, recordStats: i.recordStats, credentials: i.credentials, trial: i.trial)
         }.value
         problems = built.problems
         sentCredentials = built.sent
@@ -81,7 +83,7 @@ final class ServiceLink {
         var sent: Set<Int64>
     }
 
-    nonisolated static func build(store: Store, files: AppFiles, retry: Set<String>, loadAll: Bool, suspended: Bool = false, recordStats: Bool = false, credentials: [Int64: TunnelSecrets]) throws -> Built {
+    nonisolated static func build(store: Store, files: AppFiles, retry: Set<String>, loadAll: Bool, suspended: Bool = false, recordStats: Bool = false, credentials: [Int64: TunnelSecrets], trial: WireTunnel? = nil) throws -> Built {
         let vpn = try store.vpn()
         let ks = try store.killSwitch()
         let bootstrap = try store.bootstrap()
@@ -126,6 +128,7 @@ final class ServiceLink {
             }
             tunnels.append(w)
         }
+        if let trial { tunnels.append(trial) }
         let selected = stored.first { $0.id == vpn.selected }.map(\.coreID).flatMap { id in tunnels.contains { $0.id == id } ? id : nil }
         var lists: [WireList] = []
         for l in cfg.lists where l.action != .none { // a list with no action isn't sent: the service never sees it

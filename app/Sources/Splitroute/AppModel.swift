@@ -23,7 +23,20 @@ final class AppModel: ObservableObject {
     @Published var collapsedGroups: Set<String> = AppModel.loadCollapsed()
     /// The last connectivity test by tunnel name, and whether one is running.
     @Published var testResults: [String: TunnelTest] = [:]
-    @Published var testing = false
+    /// What each Test button is running: the whole list, subscriptions (by name) and single servers. A button shows its
+    /// spinner only for what it was pressed for; `testingNames` is every server under test (by any button), whose
+    /// own buttons are off. `smartTesting` is Auto Select's check.
+    @Published var testingAll = false
+    @Published var testingGroups: Set<String> = []
+    @Published var testingOne: Set<String> = []
+    @Published var testingNames: Set<String> = []
+    @Published var smartTesting = false
+    /// Whether any test is running (what the Home latency test, Auto Select and the statistics wait for).
+    var testing: Bool { testingAll || !testingGroups.isEmpty || !testingOne.isEmpty || smartTesting }
+    /// How many tests run at once across every Test button.
+    nonisolated static let testSlots = TestLimiter(8)
+    /// The tests that need every server loaded (OpenVPN sessions) at the moment; the extra sessions go when the last ends.
+    var loadAllUsers = 0
     @Published var busy = false
     /// App updates: their own observable object, so a download's progress redraws only the views that show it.
     let updater = AppUpdater()
@@ -315,7 +328,6 @@ final class AppModel: ObservableObject {
                             remotes: t.remotes.isEmpty ? nil : t.remotes, serverOverride: t.serverOverride, needsAuth: t.needsAuth, keyEncrypted: t.keyEncrypted,
                             state: ws?.state ?? .disconnected)
             tn.rowID = t.id
-            tn.note = t.note
             tn.country = t.country
             if let ws { (tn.error, tn.need, tn.localIP, tn.since) = (ws.error?.nilIfEmpty, ws.need?.nilIfEmpty, ws.localIP?.nilIfEmpty, ws.since) }
             if let why = link.problems[t.coreID] { tn.state = .failed; tn.error = why }
