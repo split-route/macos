@@ -7,11 +7,24 @@ import SwiftUI
 /// Nothing on it repeats on its own except Core Animation (`LayerMotion.swift`) and the figures that change once a second or less.
 /// A row of the server box that is a button: a light wash under the pointer, as on the Routing and Auto Select cards.
 private struct RowHover: ViewModifier {
+    /// Where the row sits in its box: the box rounds only the outer corners, so the top row rounds its top, the bottom row
+    /// its bottom and a middle row nothing; the hover light and the click area follow.
+    enum Place { case top, middle, bottom }
+    var place: Place = .middle
     var enabled = true
     @State private var hover = false
+
+    private var shape: UnevenRoundedRectangle {
+        let r: CGFloat = 16
+        return UnevenRoundedRectangle(topLeadingRadius: place == .top ? r : 0, bottomLeadingRadius: place == .bottom ? r : 0,
+                                      bottomTrailingRadius: place == .bottom ? r : 0, topTrailingRadius: place == .top ? r : 0, style: .continuous)
+    }
+
     func body(content: Content) -> some View {
         content
-            .background(Color.white.opacity(hover && enabled ? 0.04 : 0))
+            .background(shape.fill(Color.white.opacity(hover && enabled ? 0.04 : 0)))
+            .clipShape(shape)
+            .contentShape(shape)
             .onHover { hover = $0 }
             .animation(.easeOut(duration: 0.2), value: hover)
     }
@@ -226,7 +239,8 @@ struct HomePage: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .modifier(RowHover())
+            .modifier(RowHover(place: .top))
+            .help(serverHelp)
             .accessibilityHint("Opens Servers")
             Hairline()
             // No Copy button: the address takes the whole row (room for IPv6) and a click on the row copies it.
@@ -240,7 +254,7 @@ struct HomePage: View {
             }
             .buttonStyle(.plain)
             .disabled(copyable == nil)
-            .modifier(RowHover(enabled: copyable != nil))
+            .modifier(RowHover(place: .middle, enabled: copyable != nil))
             .onHover { hoverIP = $0 } // an instant hint in the label's place (the native tooltip below waits and shows the country)
             .help(phase == .on ? model.exitInfo?.country ?? "" : "")
             .accessibilityHint(copyable == nil ? "" : "Copies the address")
@@ -254,12 +268,20 @@ struct HomePage: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .modifier(RowHover())
+            .modifier(RowHover(place: .bottom))
             .accessibilityHint("Opens Routing")
         }
         .background(Glass.inset, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)) // a row's hover light stops at the box's corners
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Glass.divider, lineWidth: 1))
+    }
+
+    /// The server's full name and, when its country is known, the country (after a moment, like the address's).
+    private var serverHelp: String {
+        guard let t = model.selectedTunnel else { return "" }
+        if t.country == Flags.cdn { return "\(t.name)\nBehind Cloudflare" }
+        let country = AppModel.countryName(t.country.nilIfEmpty)
+        return country.isEmpty ? t.name : "\(t.name)\n\(country)"
     }
 
     private var ipText: String {
