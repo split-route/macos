@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Design
 import ServiceManagement
+import SwiftUI
 
 /// The app's model: it owns the settings (the `Store`), shows the service's state, and keeps the service running what
 /// the settings say by sending it a snapshot (`ServiceLink`). The service only runs the network layer.
@@ -55,6 +56,19 @@ final class AppModel: ObservableObject {
     @Published var statsRevision = 0
     /// A section the next settings page should scroll to (a button elsewhere set it); the page clears it.
     @Published var settingsScrollTarget: String?
+    /// A short message at the bottom of the window; clears itself after a few seconds.
+    @Published private(set) var toast: String?
+    private var toastTask: Task<Void, Never>?
+
+    func showToast(_ text: String) {
+        toastTask?.cancel()
+        withAnimation(.easeOut(duration: 0.2)) { toast = text }
+        toastTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { toast = nil }
+        }
+    }
     /// Switches whose change is being applied by the service ("vpn", "killswitch", "routing"): a spinner shows beside each.
     @Published var pending: Set<String> = []
     /// What is typed in each page's search field ("servers", "lists"): kept while you visit another page.

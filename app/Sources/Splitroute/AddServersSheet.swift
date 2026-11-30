@@ -44,22 +44,19 @@ struct AddServersSheet: View {
     // All
     @State private var working = false
     @State private var error: String?
-    @State private var result: AddResult?
     /// Why an add failed or found nothing: a dialog, not a page in this one.
     @State private var failure: FailureNotice?
     @FocusState private var editing: Bool
 
     private static let maxFile = 4 << 20
-    /// Small on the first three tabs, taller only on Manual (the full editor).
-    private static let compactHeight: CGFloat = 340
-    private static let manualHeight: CGFloat = 440
-    private var contentHeight: CGFloat { tab == .manual ? Self.manualHeight : Self.compactHeight }
+    /// One height for every tab, so the dialog never resizes (the header would shift).
+    private static let height: CGFloat = 440
+    private var contentHeight: CGFloat { Self.height }
 
-    /// The initial text and result are for the debug snapshots; the app opens the sheet empty.
-    init(openProfile: @escaping (URL?) -> Void, text: String = "", result: AddResult? = nil) {
+    /// The initial text is for the debug snapshots; the app opens the sheet empty.
+    init(openProfile: @escaping (URL?) -> Void, text: String = "") {
         self.openProfile = openProfile
         self._text = State(initialValue: text)
-        self._result = State(initialValue: result)
     }
 
     private var pasted: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -99,22 +96,15 @@ struct AddServersSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header.padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 18)
-            // The tab bar stays in the layout (hidden while working and on the result); the content height depends only on
-            // the tab, so the dialog doesn't change size while working or on the result.
-            let showsTabs = result == nil
             SheetTabs(options: AddServerTab.allCases, selection: $tab).frame(maxWidth: 440).frame(maxWidth: .infinity).padding(.bottom, 12)
-                .opacity(showsTabs ? 1 : 0).allowsHitTesting(showsTabs && !working).accessibilityHidden(!showsTabs)
-            Group {
-                if let result { resultView(result) } else { content.disabled(working) }
-            }
-            .frame(height: contentHeight, alignment: .top)
+                .allowsHitTesting(!working)
+            content.disabled(working).frame(height: contentHeight, alignment: .top)
             Hairline()
             footer.padding(.horizontal, 22).padding(.vertical, 14)
         }
         .frame(width: 620)
         .font(TypeScale.body)
         .foregroundStyle(Palette.ink.color)
-        .animation(.easeOut(duration: 0.18), value: tab)
         .onChange(of: tab) { _, _ in error = nil }
         .sheet(item: $failure) { FailureSheet(notice: $0).blurSheet() }
         .fileImporter(isPresented: $choosingImage, allowedContentTypes: [.image]) { r in
@@ -140,7 +130,7 @@ struct AddServersSheet: View {
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Add servers").font(TypeScale.title)
-                Text(result == nil ? subtitle : "Done").font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
+                Text(subtitle).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
             }
         }
     }
@@ -150,16 +140,12 @@ struct AddServersSheet: View {
             if let error { NoteLine(.error, error) }
             HStack(spacing: 10) {
                 Spacer()
-                if result != nil {
-                    Button("Done") { dismiss() }.buttonStyle(SolidButtonStyle()).keyboardShortcut(.defaultAction)
-                } else {
-                    Button("Cancel") { dismiss() }.buttonStyle(OutlineButtonStyle()).keyboardShortcut(.cancelAction)
-                    Button { primary() } label: {
-                        // The title stays (hidden) while the progress shows, so the button doesn't change size.
-                        Text(primaryTitle).opacity(working ? 0 : 1).overlay { if working { ProgressView().controlSize(.small) } }
-                    }
-                    .buttonStyle(SolidButtonStyle()).keyboardShortcut(.defaultAction).disabled(!canAdd)
+                Button("Cancel") { dismiss() }.buttonStyle(OutlineButtonStyle()).keyboardShortcut(.cancelAction)
+                Button { primary() } label: {
+                    // The title stays (hidden) while the progress shows, so the button doesn't change size.
+                    Text(primaryTitle).opacity(working ? 0 : 1).overlay { if working { ProgressView().controlSize(.small) } }
                 }
+                .buttonStyle(SolidButtonStyle()).keyboardShortcut(.defaultAction).disabled(!canAdd)
             }
         }
     }
@@ -373,48 +359,6 @@ struct AddServersSheet: View {
         fileText = s
     }
 
-    // MARK: Result
-
-    @ViewBuilder private func resultView(_ r: AddResult) -> some View {
-        let skipped = r.skipped ?? []
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(r.added == 0 ? "Nothing was added" : "Added \(plural(r.added, "server"))").font(TypeScale.heading)
-                Text(summary(r, skipped: skipped.count)).font(TypeScale.secondary)
-                    .foregroundStyle(Palette.inkSecondary.color).fixedSize(horizontal: false, vertical: true)
-            }
-            if !skipped.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s) {
-                        ForEach(skipped) { s in
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(s.label).font(TypeScale.bodyStrong).lineLimit(1)
-                                Text(s.reason).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color).fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                }
-                .frame(maxHeight: 220)
-                .background(Flat.card, in: RoundedRectangle(cornerRadius: Flat.cardRadius, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: Flat.cardRadius, style: .continuous).stroke(Flat.cardEdge, lineWidth: 0.5))
-            }
-        }
-        .padding(.horizontal, 22).padding(.bottom, 18)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    private func summary(_ r: AddResult, skipped: Int) -> String {
-        var parts: [String] = []
-        if let g = r.group { parts.append("They are in the group “\(g)”.") }
-        if skipped > 0 {
-            parts.append(r.added == 0 ? "\(plural(skipped, "link")) couldn't be used:" : "\(plural(skipped, "link")) were skipped:")
-        } else if r.added > 0 {
-            parts.append("Connect one from the list.")
-        }
-        return parts.joined(separator: " ")
-    }
-
     // MARK: Action
 
     private func primary() {
@@ -446,7 +390,12 @@ struct AddServersSheet: View {
     private func report(_ r: Result<AddResult, Error>) {
         switch r {
         case .success(let res):
-            if res.added > 0 { result = res; return }
+            if res.added > 0 {
+                let skipped = res.skipped?.count ?? 0
+                model.showToast(plural(res.added, "server") + " added" + (skipped > 0 ? " · \(skipped) skipped" : ""))
+                dismiss()
+                return
+            }
             let what = (tab == .subscription || (tab == .paste && pastedAddress)) ? "this subscription url" : tab == .file ? "this file" : "what you pasted"
             failure = FailureNotice(title: "Nothing was added", message: "No valid link found in \(what).")
         case .failure(let e):

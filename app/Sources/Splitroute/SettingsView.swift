@@ -19,6 +19,18 @@ struct SettingsView: View {
         .font(TypeScale.body)
         .foregroundStyle(Palette.ink.color)
         .environment(\.pageScrollTarget, Binding(get: { model.settingsScrollTarget }, set: { model.settingsScrollTarget = $0 }))
+        .overlay(alignment: .bottom) {
+            if let text = model.toast {
+                Label(text, systemImage: "checkmark.circle.fill")
+                    .font(TypeScale.bodyStrong)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Capsule().fill(.regularMaterial))
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+                    .padding(.bottom, 24)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+        }
         .onAppear { followTraffic() }
         .onChange(of: model.settingsVisible) { _, _ in followTraffic() }
         .onChange(of: page) { _, new in followTraffic(); previousPage = new }
