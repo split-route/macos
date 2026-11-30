@@ -44,7 +44,7 @@ SINGBOX=$(cd daemon && go list -m -f '{{.Dir}}' github.com/sagernet/sing-box)
 cp "$SINGBOX/LICENSE" "$LIC/sing-box.txt"
 # GRDB (the app's SQLite layer) is MIT: its notice ships with the binary.
 cp app/.build/checkouts/GRDB.swift/LICENSE "$LIC/GRDB.txt"
-echo "The service embeds sing-box (https://github.com/SagerNet/sing-box) and Split Route's core (https://github.com/split-route/core); module versions are in daemon/go.sum." > "$LIC/SOURCE.txt"
+echo "The service embeds sing-box (https://github.com/SagerNet/sing-box) and Split Route's core (https://github.com/split-route/legacy-core); module versions are in daemon/go.sum." > "$LIC/SOURCE.txt"
 
 # The service plist the app registers with SMAppService (Login Items).
 mkdir -p "$APP/Contents/Library/LaunchDaemons"

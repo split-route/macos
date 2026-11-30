@@ -4,7 +4,7 @@
 (`app/`) owns every setting and talks over a unix socket to a small Go service (`daemon/`) that runs as root,
 because the tunnel device needs it. The service is the network layer and nothing else: it keeps no database,
 settings, tunnels or lists on disk. It hosts the cross-platform engine from
-[`split-route/core`](https://github.com/split-route/core) (sing-box in-process). The app sends the whole desired
+[`split-route/legacy-core`](https://github.com/split-route/legacy-core) (sing-box in-process). The app sends the whole desired
 state as a snapshot; the service runs it. This is the shape a Network Extension needs: when the project has an
 Apple developer account the service becomes an extension and the app stays as it is. It runs as root, so
 correctness and safety beat features.

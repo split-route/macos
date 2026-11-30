@@ -3,13 +3,16 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/split-route/macos/daemon/internal/api"
+	"github.com/split-route/legacy-core"
+	"github.com/split-route/legacy-core/supervisor"
+	"github.com/split-route/legacy-core/supervisor/api"
 )
 
 type pfCalls struct {
@@ -29,11 +32,32 @@ func (p *pfCalls) run(args []string, stdin string) (string, error) {
 	return "", nil
 }
 
+// testApp is the service with no real engine (the factory fails) and no real pfctl.
+func testApp(t *testing.T) *app {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "sra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	a, err := newApp(dir, func(core.Config) (supervisor.Engine, error) { return nil, errors.New("no engine in tests") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ks.run = func([]string, string) (string, error) { return "", nil } // never the real pfctl
+	a.runDir = filepath.Join(dir, "run")
+	return a
+}
+
 func ksApp(t *testing.T) (*app, *pfCalls) {
-	a, _ := testApp(t)
+	a := testApp(t)
 	p := &pfCalls{}
 	a.ks.run = p.run
 	return a, p
+}
+
+func proxy(id, name string) api.TunnelSpec {
+	return api.TunnelSpec{ID: id, Name: name, Protocol: "vless", Options: json.RawMessage(`{"type":"vless","server":"example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`)}
 }
 
 func TestKillSwitchRules(t *testing.T) {
@@ -70,7 +94,7 @@ func TestApplyArmsBeforeTheEngineAndOffRemoves(t *testing.T) {
 	if got := strings.Join(p.calls, "|"); got != "-E|-a "+ksAnchor+" -f -" {
 		t.Fatalf("arm calls = %s", got)
 	}
-	if armed, _ := a.ks.status(); !armed {
+	if armed, _ := a.ks.Status(); !armed {
 		t.Fatal("not armed")
 	}
 	if b, _ := os.ReadFile(a.ks.marker); string(b) != "nolan\n" {
@@ -84,7 +108,7 @@ func TestApplyArmsBeforeTheEngineAndOffRemoves(t *testing.T) {
 	if got := strings.Join(p.calls, "|"); got != "-a "+ksAnchor+" -F all|-X 4242" {
 		t.Fatalf("disarm calls = %s", got)
 	}
-	if armed, _ := a.ks.status(); armed {
+	if armed, _ := a.ks.Status(); armed {
 		t.Fatal("still armed")
 	}
 	if _, err := os.Stat(a.ks.marker); !os.IsNotExist(err) {
@@ -126,12 +150,12 @@ func TestRestoreFromTheMarkerAfterReboot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			a.ks.restore()
+			a.ks.Restore()
 			if got := strings.Join(p.calls, "|"); got != tc.want {
 				t.Fatalf("calls = %q, want %q", got, tc.want)
 			}
 			if tc.want != "" {
-				if armed, _ := a.ks.status(); !armed {
+				if armed, _ := a.ks.Status(); !armed {
 					t.Fatal("not armed")
 				}
 			}
@@ -146,7 +170,7 @@ func TestArmRefusesWithoutAMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.ks.marker = filepath.Join(blocker, ksMarker) // the directory is a file: the write fails
-	if err := a.ks.set(true, false); err == nil {
+	if err := a.ks.Set(true, false); err == nil {
 		t.Fatal("armed without a marker")
 	}
 	if len(p.calls) != 0 {
@@ -167,7 +191,7 @@ func TestKillSwitchStaysArmedWhenTheEngineFails(t *testing.T) {
 			t.Fatalf("a failed tunnel removed the rules: %v", p.calls)
 		}
 	}
-	if armed, _ := a.ks.status(); !armed {
+	if armed, _ := a.ks.Status(); !armed {
 		t.Fatal("not armed")
 	}
 }
@@ -179,10 +203,10 @@ func TestApplyRefusesToStartUnprotected(t *testing.T) {
 	if err := a.Apply(s); err == nil {
 		t.Fatal("apply succeeded without the rules")
 	}
-	if a.host.vpnOn {
+	if a.Status().ConnectedSince != 0 {
 		t.Fatal("the VPN started without the kill switch")
 	}
-	if _, msg := a.ks.status(); msg == "" {
+	if _, msg := a.ks.Status(); msg == "" {
 		t.Fatal("no error in status")
 	}
 }

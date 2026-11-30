@@ -30,7 +30,7 @@ func (r *recorder) run(name string, args []string, stdin string) error {
 }
 
 func TestCleanupLegacy(t *testing.T) {
-	a, _ := testApp(t)
+	a := testApp(t)
 	rec := &recorder{}
 	a.exec = rec.run
 

@@ -91,9 +91,9 @@ func newKillSwitch(stateDir string) *killSwitch {
 	return &killSwitch{run: realPF, marker: filepath.Join(stateDir, ksMarker)}
 }
 
-// set makes the anchor match the snapshot. Arming reloads the rules every time
+// Set makes the anchor match the snapshot. Arming reloads the rules every time
 // (cheap, and it undoes a flush by another tool or `killswitch off`).
-func (k *killSwitch) set(on, lan bool) error {
+func (k *killSwitch) Set(on, lan bool) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	var err error
@@ -126,10 +126,10 @@ func (k *killSwitch) writeMarker(lan bool) error {
 	return os.Rename(tmp, k.marker)
 }
 
-// restore loads the rules again if a marker says the last run left them in force: pf is empty
+// Restore loads the rules again if a marker says the last run left them in force: pf is empty
 // after a reboot, and the network must not be open until the app sends its snapshot. An
 // unreadable marker arms too (without the LAN): when in doubt, block.
-func (k *killSwitch) restore() {
+func (k *killSwitch) Restore() {
 	b, err := os.ReadFile(k.marker)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
@@ -180,7 +180,7 @@ func (k *killSwitch) disarm() error {
 	return nil
 }
 
-func (k *killSwitch) status() (armed bool, err string) {
+func (k *killSwitch) Status() (armed bool, err string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.armed, k.err

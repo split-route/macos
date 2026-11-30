@@ -17,7 +17,7 @@ import (
 	"runtime"
 	"syscall"
 
-	"github.com/split-route/macos/daemon/internal/api"
+	"github.com/split-route/legacy-core/supervisor/api"
 )
 
 const usage = `splitroute is the Split Route service. The app starts it (launchd: "splitroute watch").
@@ -81,7 +81,10 @@ func serve() error {
 		return err
 	}
 	defer l.Close()
-	a := newApp(defaultState, coreEngine)
+	a, err := newApp(defaultState, nil)
+	if err != nil {
+		return err
+	}
 	if ln, err := api.Listen(runtime.GOOS); err != nil {
 		log.Printf("warning: control socket: %v (the menu bar app can't connect)", err)
 	} else {

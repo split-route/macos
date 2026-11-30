@@ -2,7 +2,7 @@
 
 A VPN app for macOS with routing lists. Connect a tunnel, then decide per list whether its traffic goes direct,
 is blocked, or goes through a tunnel, and pick a specific tunnel for each list if you run several. Tunnels run in
-the engine from [`split-route/core`](https://github.com/split-route/core) (sing-box in-process); OpenVPN profiles
+the engine from [`split-route/legacy-core`](https://github.com/split-route/legacy-core) (sing-box in-process); OpenVPN profiles
 work today, more protocols follow.
 
 - `app/`: the menu bar app (Swift, macOS 14+; the Liquid Glass look needs macOS 26).

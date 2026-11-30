@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/split-route/macos/daemon/internal/api"
+	"github.com/split-route/legacy-core/supervisor/api"
 )
 
 // cleanupLegacy removes what earlier versions left on the system and nothing
