@@ -142,6 +142,23 @@ final class ServiceLinkTests: XCTestCase {
         XCTAssertFalse(AppModel.credentialsRefused(nil))
     }
 
+    /// The DNS and tun settings are sent only when they aren't the defaults, so the snapshot of a person who never touched them is the
+    /// golden one, and an older service has nothing to ignore.
+    func testDNSAndTunSettingsAreSentOnlyWhenSet() throws {
+        let (s, _, link) = try make()
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        var json = String(decoding: try enc.encode(try link.snapshot()), as: UTF8.self)
+        XCTAssertFalse(json.contains("\"dns\"") || json.contains("\"tun\""), json)
+        try s.update { var c = $0; c.dnsType = "https"; return c }
+        json = String(decoding: try enc.encode(try link.snapshot()), as: UTF8.self)
+        XCTAssertTrue(json.contains(#""dns":{"type":"https"}"#), json)
+        XCTAssertFalse(json.contains("\"tun\""))
+        try s.update { var c = $0; c.dnsType = ""; c.dnsServer = "9.9.9.9"; c.tunStack = "mixed"; c.tunMTU = 1500; return c }
+        json = String(decoding: try enc.encode(try link.snapshot()), as: UTF8.self)
+        XCTAssertTrue(json.contains(#""dns":{"server":"9.9.9.9"}"#) && json.contains(#""tun":{"mtu":1500,"stack":"mixed"}"#), json)
+    }
+
     func testRefusedCredentialsAreNotResent() throws {
         let (s, files, link) = try make()
         _ = try add(s, files, "Work", kind: "openvpn", source: "client\n", needsAuth: true)
@@ -151,11 +168,22 @@ final class ServiceLinkTests: XCTestCase {
         XCTAssertTrue(link.sentCredentials.isEmpty)
     }
 
+    func testNothingIsPushedBeforeTheServiceHasAnswered() throws {
+        let (_, _, link) = try make()
+        XCTAssertFalse(link.heard, "its revision is unknown: a chain would be left out as if it were old")
+        link.saw(bootID: "a", apiRev: 25)
+        XCTAssertTrue(link.heard)
+        XCTAssertEqual(link.serviceRev, 25)
+        link.saw(bootID: "a", apiRev: 24)
+        XCTAssertEqual(link.serviceRev, 24, "a service that restarts older is noticed")
+        XCTAssertTrue(link.dirty)
+    }
+
     func testPushesOnlyWhenSomethingChangedOrTheServiceRestarted() throws {
         let (_, _, link) = try make()
         XCTAssertTrue(link.dirty, "the first snapshot goes out")
-        link.saw(bootID: "a")
-        link.saw(bootID: "a")
+        link.saw(bootID: "a", apiRev: 25)
+        link.saw(bootID: "a", apiRev: 25)
         XCTAssertEqual(link.bootID, "a")
     }
 }
@@ -187,5 +215,58 @@ final class SavedCredentialsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: old.path), "the old folder goes once everything moved")
         SavedCredentials.migrateNamedFiles([work], files: files) // a second launch changes nothing
         XCTAssertNotNil(try? Data(contentsOf: SavedCredentials.file(7, in: files)))
+    }
+}
+
+// MARK: Chains
+
+extension ServiceLinkTests {
+    private func chainLink(rev: Int?) throws -> (Store, ServiceLink, [StoreTunnel]) {
+        let (s, files, link) = try make()
+        let a = try add(s, files, "A", kind: "vless", source: #"{"type":"vless","server":"a.example.com","server_port":443}"#)
+        let b = try add(s, files, "B", kind: "trojan", source: #"{"type":"trojan","server":"b.example.com","server_port":443}"#)
+        let c = try add(s, files, "C", kind: "vless", source: #"{"type":"vless","server":"c.example.com","server_port":443,"shadowtls":{"version":1,"server_name":"x.example.com"}}"#)
+        let d = try add(s, files, "D", kind: "vmess", source: #"{"type":"vmess","server":"d.example.com","server_port":443}"#)
+        try s.setVia(a.id, b.id)
+        try s.setVia(d.id, c.id) // D goes through C, which is behind ShadowTLS
+        link.assume(apiRev: rev)
+        return (s, link, [a, b, c, d])
+    }
+
+    func testAChainGoesToAServiceThatHasIt() throws {
+        let (_, link, t) = try chainLink(rev: 25)
+        let snap = try link.snapshot()
+        XCTAssertEqual(snap.tunnels.map(\.id), t.map(\.coreID))
+        XCTAssertEqual(snap.tunnels.first { $0.id == t[0].coreID }?.via, t[1].coreID)
+        XCTAssertEqual(snap.tunnels.first { $0.id == t[3].coreID }?.via, t[2].coreID)
+        XCTAssertNil(snap.tunnels.first { $0.id == t[1].coreID }?.via)
+        XCTAssertTrue(link.problems.isEmpty)
+    }
+
+    /// An older service ignores the route (the server would connect straight out) or refuses the ShadowTLS key (no server would start):
+    /// it is sent neither, and each server left out says why, with whatever goes through it.
+    func testAnOlderServiceGetsNoChainAndNoShadowTLS() throws {
+        let (_, link, t) = try chainLink(rev: 25)
+        for rev in [24, nil] as [Int?] {
+            link.assume(apiRev: rev)
+            let snap = try link.snapshot()
+            XCTAssertEqual(snap.tunnels.map(\.id), [t[1].coreID], "only B, which has neither (rev \(String(describing: rev)))")
+            XCTAssertEqual(Set(link.problems.keys), [t[0].coreID, t[2].coreID, t[3].coreID])
+            XCTAssertTrue(link.problems[t[0].coreID]?.contains("newer service") == true)
+        }
+    }
+
+    func testWhatGoesThroughAServerThatCantBeSentIsLeftOutToo() throws {
+        let (s, files, link) = try make()
+        let a = try add(s, files, "A", kind: "vless", source: #"{"type":"vless","server":"a.example.com","server_port":443}"#)
+        let b = try add(s, files, "B", kind: "trojan", source: #"{"type":"trojan","server":"b.example.com","server_port":443}"#)
+        let c = try add(s, files, "C", kind: "vmess", source: #"{"type":"vmess","server":"c.example.com","server_port":443}"#)
+        try s.setVia(a.id, b.id)
+        try s.setVia(b.id, c.id)
+        link.assume(apiRev: 25)
+        try FileManager.default.removeItem(at: files.tunnelFile(c)) // C's saved file is gone: it can't be sent
+        let snap = try link.snapshot()
+        XCTAssertEqual(snap.tunnels.map(\.id), [], "B goes through C and A through B: none can be sent, none may connect directly")
+        XCTAssertEqual(Set(link.problems.keys), [a.coreID, b.coreID, c.coreID])
     }
 }

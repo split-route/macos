@@ -14,8 +14,10 @@ struct WireTunnel: Encodable {
     var username: String?
     var password: String?
     var keyPassword: String?
+    /// The core ID of the server this one connects to its own server through (a chain). API rev 25.
+    var via: String?
 
-    enum CodingKeys: String, CodingKey { case id, name, `protocol`, profile, options, needsAuth = "needs_auth", username, password, keyPassword = "key_password" }
+    enum CodingKeys: String, CodingKey { case id, name, `protocol`, profile, options, needsAuth = "needs_auth", username, password, keyPassword = "key_password", via }
 }
 
 struct WireList: Encodable {
@@ -36,6 +38,16 @@ struct WireFinal: Encodable {
     var tunnel: String?
 }
 
+struct WireDNS: Encodable, Equatable {
+    var type: String?
+    var server: String?
+}
+
+struct WireTun: Encodable, Equatable {
+    var stack: String?
+    var mtu: Int?
+}
+
 struct Snapshot: Encodable {
     var vpn: Bool
     var listsOn: Bool
@@ -46,6 +58,9 @@ struct Snapshot: Encodable {
     var blockStun: Bool?
     var blockIPv6: Bool?
     var tlsFingerprint: String?
+    /// Omitted at their defaults (UDP to 1.1.1.1, the system stack); API rev 24.
+    var dns: WireDNS?
+    var tun: WireTun?
     var stats: Bool?
     var retry: [String]?
     var loadAll: Bool?
@@ -56,7 +71,7 @@ struct Snapshot: Encodable {
     var lists: [WireList]
 
     enum CodingKeys: String, CodingKey {
-        case vpn, listsOn = "lists_on", selected, final, blockQuic = "block_quic", blockStun = "block_stun", blockIPv6 = "block_ipv6", tlsFingerprint = "tls_fingerprint", stats, retry, loadAll = "load_all", bootstrap, killSwitch = "kill_switch", killSwitchLAN = "kill_switch_lan", tunnels, lists
+        case vpn, listsOn = "lists_on", selected, final, blockQuic = "block_quic", blockStun = "block_stun", blockIPv6 = "block_ipv6", tlsFingerprint = "tls_fingerprint", dns, tun, stats, retry, loadAll = "load_all", bootstrap, killSwitch = "kill_switch", killSwitchLAN = "kill_switch_lan", tunnels, lists
     }
 }
 
@@ -313,7 +328,7 @@ enum ServiceError: LocalizedError, Equatable {
 /// Client for the service's control socket: one JSON request, one JSON response per connection.
 enum ServiceClient {
     /// The service revision this app needs (Go: api.APIRevision).
-    static let requiredAPIRev = 23
+    static let requiredAPIRev = 25
 
     #if DEBUG
     /// Debug builds: SPLITROUTE_SOCKET points the app at a fake service.

@@ -900,3 +900,241 @@ func TestApplyRuleWithOnlyRouteLevelFields(t *testing.T) {
 		t.Error("ip version 7 was accepted")
 	}
 }
+
+func TestApplyDNSAndTunReachTheEngineAndAreValidated(t *testing.T) {
+	a, f := testApp(t)
+	s := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	cfg := applied(t, a, f)
+	if cfg.DNS.Type != "" || cfg.DNS.Remote != "" || cfg.Inbound.Stack != "" || cfg.Inbound.MTU != 0 {
+		t.Fatalf("the defaults reach the engine as nothing: dns %+v inbound %+v", cfg.DNS, cfg.Inbound)
+	}
+	s.DNS = &api.DNSSpec{Type: "https", Server: "8.8.8.8"}
+	s.Tun = &api.TunSpec{Stack: "mixed", MTU: 1500}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	cfg = applied(t, a, f)
+	if cfg.DNS.Type != "https" || cfg.DNS.Remote != "8.8.8.8" || cfg.Inbound.Stack != "mixed" || cfg.Inbound.MTU != 1500 {
+		t.Errorf("dns %+v inbound %+v", cfg.DNS, cfg.Inbound)
+	}
+	for name, mod := range map[string]func(*api.Snapshot){
+		"udp spelled out":    func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Type: "udp"} },
+		"upper-case type":    func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Type: "TLS"} },
+		"unknown type":       func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Type: "doh"} },
+		"a hostname":         func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Server: "dns.example.com"} },
+		"a zone":             func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Server: "fe80::1%en0"} },
+		"a port":             func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Server: "1.1.1.1:53"} },
+		"spaces":             func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Server: " 1.1.1.1"} },
+		"not canonical":      func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Server: "2606:4700:4700:0:0:0:0:1111"} },
+		"upper-case v6":      func(s *api.Snapshot) { s.DNS = &api.DNSSpec{Server: "2606:4700:4700::ABCD"} },
+		"system spelled out": func(s *api.Snapshot) { s.Tun = &api.TunSpec{Stack: "system"} },
+		"unknown stack":      func(s *api.Snapshot) { s.Tun = &api.TunSpec{Stack: "lwip"} },
+		"mtu too small":      func(s *api.Snapshot) { s.Tun = &api.TunSpec{MTU: 1279} },
+		"mtu too large":      func(s *api.Snapshot) { s.Tun = &api.TunSpec{MTU: 65536} },
+		"bootstrap zone":     func(s *api.Snapshot) { s.Bootstrap = "fe80::1%en0" },
+	} {
+		bad := api.Snapshot{VPN: true, Selected: "t1", Tunnels: []api.TunnelSpec{proxy("t1", "Alpha")}}
+		mod(&bad)
+		if err := a.Apply(bad); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	for _, ok := range []*api.DNSSpec{{Type: "quic", Server: "2606:4700:4700::1111"}, {Type: "tcp"}, {Server: "9.9.9.9"}} {
+		s.DNS = ok
+		if err := a.Apply(s); err != nil {
+			t.Errorf("%+v: %v", ok, err)
+		}
+	}
+	s.Tun = &api.TunSpec{MTU: 9000}
+	if err := a.Apply(s); err != nil {
+		t.Errorf("the largest MTU: %v", err)
+	}
+}
+
+func chained(id, name, via string) api.TunnelSpec {
+	t := proxy(id, name)
+	t.Via = via
+	return t
+}
+
+func TestSnapshotValidatesChains(t *testing.T) {
+	ok := func(ts ...api.TunnelSpec) error { return api.Snapshot{Tunnels: ts}.Validate() }
+	if err := ok(chained("a", "A", "b"), proxy("b", "B")); err != nil {
+		t.Errorf("a chain: %v", err)
+	}
+	for name, ts := range map[string][]api.TunnelSpec{
+		"itself":       {chained("a", "A", "a")},
+		"a loop":       {chained("a", "A", "b"), chained("b", "B", "a")},
+		"unknown":      {chained("a", "A", "zz")},
+		"too long":     {chained("a", "A", "b"), chained("b", "B", "c"), chained("c", "C", "d"), chained("d", "D", "e"), proxy("e", "E")},
+		"through ovpn": {chained("a", "A", "b"), ovpn("b", "B")},
+	} {
+		if err := ok(ts...); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
+func TestDesiredTunnelsLoadsEveryHopOfAChain(t *testing.T) {
+	ts := []api.TunnelSpec{chained("a", "A", "b"), chained("b", "B", "c"), proxy("c", "C"), ovpn("o", "Work")}
+	got := desiredTunnels(ts, "a", nil, api.FinalSpec{}, false)
+	for id, want := range map[string]bool{"a": true, "b": true, "c": true, "o": false} {
+		if got[id] != want {
+			t.Errorf("%s: %v, want %v", id, got[id], want)
+		}
+	}
+}
+
+// The route is part of what a tunnel is: moving a server behind another (or out from behind it) must rebuild it.
+func TestAChangeOfViaReachesTheEngineBothWays(t *testing.T) {
+	if fingerprint(chained("a", "A", "b")) == fingerprint(chained("a", "A", "")) {
+		t.Fatal("via is not part of the fingerprint")
+	}
+	a, f := testApp(t)
+	s := api.Snapshot{VPN: true, Selected: "a", Tunnels: []api.TunnelSpec{proxy("a", "A"), proxy("b", "B")}}
+	via := func() string {
+		for _, tn := range applied(t, a, f).Tunnels {
+			if tn.ID == "a" {
+				return tn.Via
+			}
+		}
+		return "?"
+	}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := via(); got != "" {
+		t.Fatalf("direct, via = %q", got)
+	}
+	s.Tunnels[0].Via = "b"
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := via(); got != "b" {
+		t.Fatalf("after moving behind b, via = %q: the engine kept the old path", got)
+	}
+	s.Tunnels[0].Via = ""
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := via(); got != "" {
+		t.Fatalf("after moving out from behind b, via = %q: the engine kept the chain", got)
+	}
+}
+
+func TestBadTunnelErrorsNameTheOwnerOfAShadowTLSOutbound(t *testing.T) {
+	for in, want := range map[string]string{
+		"initialize outbound[t-t12]: boom":      "t12",
+		"initialize outbound[stls/t-t12]: boom": "t12",
+		"initialize outbound[stls/t-x-stls]: x": "x-stls",
+	} {
+		if m := badTunnelRE.FindStringSubmatch(in); m == nil || m[1] != want {
+			t.Errorf("%q matched %v, want %q", in, m, want)
+		}
+	}
+}
+
+// A failed hop takes the servers that go through it with it, and nothing else: the engine would refuse a config with a missing
+// hop for every tunnel, and a server must never fall back to connecting directly.
+func TestAServerThatGoesThroughAFailedHopWaitsAndComesBack(t *testing.T) {
+	a, f := testApp(t)
+	s := api.Snapshot{VPN: true, Selected: "c", Tunnels: []api.TunnelSpec{chained("a", "A", "b"), proxy("b", "B"), proxy("c", "C")}}
+	in := func(cfg core.Config, id string) bool {
+		for _, tn := range cfg.Tunnels {
+			if tn.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	cfg := applied(t, a, f)
+	if !in(cfg, "a") || !in(cfg, "b") {
+		t.Fatalf("a chain loads: %+v", cfg.Tunnels)
+	}
+	// The hop really fails (say a bootstrap lookup): the server that goes through it waits, and is left out of the engine.
+	a.host.markFailed("b", "boom")
+	s2 := s
+	if err := a.Apply(s2); err != nil {
+		t.Fatal(err)
+	}
+	cfg = applied(t, a, f)
+	st := a.Status().Tunnels
+	if in(cfg, "a") || in(cfg, "b") || !in(cfg, "c") {
+		t.Fatalf("a and b are out, c is in: %+v", cfg.Tunnels)
+	}
+	if st["b"].State != api.Failed || st["a"].State != api.Failed || !strings.Contains(st["a"].Error, "waiting for B") {
+		t.Fatalf("b failed, a waits for it: a=%+v b=%+v", st["a"], st["b"])
+	}
+	// The hop is retried (the user acted on B only): the server that went through it comes back with no action of its own.
+	a.host.retry("b")
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	cfg = applied(t, a, f)
+	if !in(cfg, "a") || !in(cfg, "b") {
+		t.Fatalf("after the hop is retried both come back: %+v", cfg.Tunnels)
+	}
+	if st := a.Status().Tunnels; st["a"].State == api.Failed || st["b"].State == api.Failed {
+		t.Errorf("neither stays failed: a=%+v b=%+v", st["a"], st["b"])
+	}
+}
+
+// If the dependent is applied before its hop (the hop comes a moment later, in the same snapshot), it waits and is let in when the
+// hop arrives: the order of connect calls and the settle timer decide nothing.
+func TestAServerAppliedBeforeItsHopIsLetInWhenTheHopArrives(t *testing.T) {
+	a, f := testApp(t)
+	a.host.setVPN(true)
+	a.host.setSelected("c")
+	a.host.connectChain("c", "C", "vless", json.RawMessage(`{"type":"vless","server":"c.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "c", "", "")
+	a.host.connectChain("a", "A", "vless", json.RawMessage(`{"type":"vless","server":"a.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "a", "b", "B")
+	cfg := applied(t, a, f)
+	for _, tn := range cfg.Tunnels {
+		if tn.ID == "a" {
+			t.Fatal("a was given to the engine before its hop was wanted")
+		}
+	}
+	if a.host.isFailed("a") {
+		t.Fatal("waiting for a hop must not be a lasting failure")
+	}
+	a.host.connectChain("b", "B", "vless", json.RawMessage(`{"type":"vless","server":"b.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4"}`), "b", "", "")
+	cfg = applied(t, a, f)
+	got := map[string]string{}
+	for _, tn := range cfg.Tunnels {
+		got[tn.ID] = tn.Via
+	}
+	if got["a"] != "b" || len(got) != 3 {
+		t.Errorf("when the hop arrives the server is let in: %v", got)
+	}
+}
+
+func TestAServerThatGoesThroughAFailedHopFailsWithIt(t *testing.T) {
+	a, f := testApp(t)
+	bad := chained("b", "B", "")
+	bad.Options = json.RawMessage(`{"type":"vless","server":"b.example.com","server_port":443,"uuid":"b0e80a62-8a51-47f0-91f1-f0f7faf8d9d4","detour":"x"}`) // refused by the core
+	s := api.Snapshot{VPN: true, Selected: "c", Tunnels: []api.TunnelSpec{chained("a", "A", "b"), bad, proxy("c", "C")}}
+	if err := a.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	cfg := applied(t, a, f)
+	st := a.Status().Tunnels
+	if st["b"].State != api.Failed {
+		t.Errorf("b = %+v", st["b"])
+	}
+	if st["a"].State != api.Failed || !strings.Contains(st["a"].Error, "B") {
+		t.Errorf("a goes through b and must fail with it, naming it: %+v", st["a"])
+	}
+	if st["c"].State == api.Failed {
+		t.Errorf("c is unrelated and must not fail: %+v", st["c"])
+	}
+	for _, tn := range cfg.Tunnels {
+		if tn.ID == "a" || tn.ID == "b" {
+			t.Errorf("the engine was given %s", tn.ID)
+		}
+	}
+}

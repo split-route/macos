@@ -483,9 +483,10 @@ struct TunnelsPage: View {
     /// The protocol and the server, then what the state adds.
     private func detail(_ t: Tunnel) -> String {
         // Like Shadowrocket: the protocol and its transport, not the server's address. OpenVPN keeps its remote.
-        let base = t.protocolName == "openvpn"
+        var base = t.protocolName == "openvpn"
             ? [t.protocolLabel, t.serverOverride.nilIfEmpty ?? t.remotes?.first].compactMap { $0 }.joined(separator: ", ")
             : [t.protocolLabel, t.transport].compactMap { $0 }.joined(separator: " / ")
+        if let via = t.viaName { base += ", via \(via)" }
         switch t.state {
         case .needsAuth: return t.need == "key" ? "Needs the private key password" : "Needs a username and password"
         case .connected:

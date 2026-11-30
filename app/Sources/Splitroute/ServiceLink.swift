@@ -40,13 +40,29 @@ final class ServiceLink {
         dirty = true
     }
 
-    /// Notes the service's boot ID. A change means it restarted with no state, so the snapshot goes again.
-    func saw(bootID id: String) {
+    /// The service's API revision (nil: not known yet). A chain or a ShadowTLS server is sent only to a service that has them (rev 25):
+    /// an older one ignores the route and would connect straight out, or refuse the key and start no server at all.
+    private(set) var serviceRev: Int?
+    /// Whether the service has answered yet. Until it has, nothing is pushed: its revision is unknown, and a chain or a ShadowTLS
+    /// server would be left out as if the service were old (and with it the selected server, so the engine would stop).
+    private(set) var heard = false
+
+    /// Notes the service's boot ID. A change means it restarted with no state, so the snapshot goes again. A new revision (the
+    /// service was updated) sends it again too.
+    func saw(bootID id: String, apiRev: Int?) {
+        heard = true
         if bootID != id {
             bootID = id
             dirty = true
         }
+        if serviceRev != apiRev {
+            serviceRev = apiRev
+            dirty = true
+        }
     }
+
+    /// For tests that build a snapshot without a service.
+    func assume(apiRev: Int?) { serviceRev = apiRev; heard = true }
 
     /// What the snapshot needs from the main actor: the retry and load-all asks and the credentials in use.
     private func inputs() throws -> (retry: Set<String>, loadAll: Bool, suspended: Bool, recordStats: Bool, credentials: [Int64: TunnelSecrets], trial: WireTunnel?) {
@@ -58,7 +74,7 @@ final class ServiceLink {
     /// The snapshot, built here (tests, and anything that must be synchronous).
     func snapshot() throws -> Snapshot {
         let i = try inputs()
-        let built = try Self.build(store: store, files: files, retry: i.retry, loadAll: i.loadAll, suspended: i.suspended, recordStats: i.recordStats, credentials: i.credentials, trial: i.trial)
+        let built = try Self.build(store: store, files: files, retry: i.retry, loadAll: i.loadAll, suspended: i.suspended, recordStats: i.recordStats, credentials: i.credentials, trial: i.trial, serviceRev: serviceRev)
         problems = built.problems
         sentCredentials = built.sent
         return built.snapshot
@@ -68,9 +84,9 @@ final class ServiceLink {
     /// and that must not stall the window.
     private func snapshotAsync() async throws -> Snapshot {
         let i = try inputs()
-        let (store, files) = (self.store, self.files)
+        let (store, files, rev) = (self.store, self.files, serviceRev)
         let built = try await Task.detached(priority: .userInitiated) {
-            try ServiceLink.build(store: store, files: files, retry: i.retry, loadAll: i.loadAll, suspended: i.suspended, recordStats: i.recordStats, credentials: i.credentials, trial: i.trial)
+            try ServiceLink.build(store: store, files: files, retry: i.retry, loadAll: i.loadAll, suspended: i.suspended, recordStats: i.recordStats, credentials: i.credentials, trial: i.trial, serviceRev: rev)
         }.value
         problems = built.problems
         sentCredentials = built.sent
@@ -83,7 +99,30 @@ final class ServiceLink {
         var sent: Set<Int64>
     }
 
-    nonisolated static func build(store: Store, files: AppFiles, retry: Set<String>, loadAll: Bool, suspended: Bool = false, recordStats: Bool = false, credentials: [Int64: TunnelSecrets], trial: WireTunnel? = nil) throws -> Built {
+    /// What the service can't be sent is left out, with the reason shown on the server: a chain or a ShadowTLS server for a service that
+    /// doesn't know them (older than rev 25, or not heard from yet), and then whatever goes through a server that was left out (the
+    /// service refuses a snapshot that names a hop it wasn't given, and the server must never fall back to connecting directly).
+    nonisolated static func limit(_ tunnels: inout [WireTunnel], _ problems: inout [String: String], serviceRev: Int?) {
+        func shadowTLS(_ w: WireTunnel) -> Bool { if case .object(let o)? = w.options { return o["shadowtls"] != nil }; return false }
+        if (serviceRev ?? 0) < 25 {
+            for w in tunnels where w.via != nil || shadowTLS(w) {
+                problems[w.id] = "This server needs a newer service. Update it from Settings > Advanced."
+            }
+            tunnels.removeAll { $0.via != nil || shadowTLS($0) }
+        }
+        var left = true
+        while left {
+            left = false
+            let have = Set(tunnels.map(\.id))
+            if let w = tunnels.first(where: { $0.via != nil && !have.contains($0.via ?? "") }) {
+                problems[w.id] = "It goes through a server that can't be used, so it is left out too."
+                tunnels.removeAll { $0.id == w.id }
+                left = true
+            }
+        }
+    }
+
+    nonisolated static func build(store: Store, files: AppFiles, retry: Set<String>, loadAll: Bool, suspended: Bool = false, recordStats: Bool = false, credentials: [Int64: TunnelSecrets], trial: WireTunnel? = nil, serviceRev: Int? = nil) throws -> Built {
         let vpn = try store.vpn()
         let ks = try store.killSwitch()
         let bootstrap = try store.bootstrap()
@@ -99,6 +138,7 @@ final class ServiceLink {
                 continue
             }
             var w = WireTunnel(id: t.coreID, name: t.name, protocol: t.kind, needsAuth: t.needsAuth)
+            w.via = t.viaID.map { "t\($0)" }
             if t.isOpenVPN {
                 var profile = String(decoding: data, as: UTF8.self)
                 if !t.serverOverride.isEmpty {
@@ -135,6 +175,7 @@ final class ServiceLink {
             tunnels.append(w)
         }
         if let trial { tunnels.append(trial) }
+        limit(&tunnels, &problems, serviceRev: serviceRev)
         let selected = stored.first { $0.id == vpn.selected }.map(\.coreID).flatMap { id in tunnels.contains { $0.id == id } ? id : nil }
         var lists: [WireList] = []
         for l in cfg.lists where l.action != .none { // a list with no action isn't sent: the service never sees it
@@ -156,7 +197,9 @@ final class ServiceLink {
         }
         // Nothing is sent for the default (the selected tunnel): an older snapshot shape stays valid.
         let final = cfg.finalAction == .tunnel && cfg.finalTunnel == nil ? nil : WireFinal(action: cfg.finalAction, tunnel: cfg.finalTunnel)
-        let snap = Snapshot(vpn: vpn.on && !suspended, listsOn: cfg.routingOn, selected: selected, final: final, blockQuic: cfg.blockQUIC ? true : nil, blockStun: cfg.blockSTUN ? true : nil, blockIPv6: cfg.blockIPv6 ? true : nil, tlsFingerprint: cfg.tlsFingerprint.nilIfEmpty, stats: recordStats ? true : nil, retry: retry.isEmpty ? nil : retry.sorted(),
+        let snap = Snapshot(vpn: vpn.on && !suspended, listsOn: cfg.routingOn, selected: selected, final: final, blockQuic: cfg.blockQUIC ? true : nil, blockStun: cfg.blockSTUN ? true : nil, blockIPv6: cfg.blockIPv6 ? true : nil, tlsFingerprint: cfg.tlsFingerprint.nilIfEmpty,
+                        dns: cfg.dnsType.isEmpty && cfg.dnsServer.isEmpty ? nil : WireDNS(type: cfg.dnsType.nilIfEmpty, server: cfg.dnsServer.nilIfEmpty),
+                        tun: cfg.tunStack.isEmpty && cfg.tunMTU == 0 ? nil : WireTun(stack: cfg.tunStack.nilIfEmpty, mtu: cfg.tunMTU == 0 ? nil : cfg.tunMTU), stats: recordStats ? true : nil, retry: retry.isEmpty ? nil : retry.sorted(),
                         loadAll: loadAll ? true : nil, bootstrap: bootstrap.nilIfEmpty, killSwitch: ks.on ? true : nil, killSwitchLAN: ks.on && ks.lan ? true : nil,
                         tunnels: tunnels, lists: lists)
         return Built(snapshot: snap, problems: problems, sent: sent)
@@ -173,7 +216,7 @@ final class ServiceLink {
     /// One push at a time, so an older snapshot never lands after a newer one: a change made while one is in flight
     /// is sent when it finishes.
     func push() async throws {
-        guard !pushing else { return }
+        guard !pushing, heard else { return } // stays dirty until the service has answered once
         pushing = true
         defer { pushing = false }
         repeat {

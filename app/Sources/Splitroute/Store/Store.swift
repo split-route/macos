@@ -28,6 +28,8 @@ struct StoreTunnel: Equatable, Identifiable {
     /// Where the server is (two-letter code, "" unknown) and when the service last answered (seconds since 1970; 0 never).
     var country = ""
     var countryAt = 0
+    /// The server this one connects to its own server through (a chain, see `ChainRules`); nil: directly.
+    var viaID: Int64?
 
     /// The core's tunnel ID: the app's row ID, never reused.
     var coreID: String { "t\(id)" }
@@ -235,7 +237,7 @@ final class Store: @unchecked Sendable {
 
     static func read(_ db: Database) throws -> Config {
         guard let s = try Row.fetchOne(db, sql: """
-            SELECT s.base_url, s.routing_on, s.final_action, s.block_quic, s.block_stun, s.tls_fingerprint, s.block_ipv6, p.name AS profile,
+            SELECT s.base_url, s.routing_on, s.final_action, s.block_quic, s.block_stun, s.tls_fingerprint, s.block_ipv6, s.dns_type, s.dns_server, s.tun_stack, s.tun_mtu, p.name AS profile,
                    t.name AS final_tunnel
             FROM settings s JOIN profiles p ON p.id = \(Store.activeProfile) LEFT JOIN tunnels t ON t.id = s.final_tunnel_id WHERE s.id = 1
             """) else {
@@ -253,6 +255,13 @@ final class Store: @unchecked Sendable {
         cfg.blockSTUN = (s["block_stun"] as Int) == 1
         cfg.tlsFingerprint = s["tls_fingerprint"]
         cfg.blockIPv6 = (s["block_ipv6"] as Int) == 1
+        cfg.dnsType = s["dns_type"]
+        // Only the canonical text validates (see `Config.validate`); anything else, from a hand edit or a raw write, reads as the default
+        // instead of stopping the app from reading its settings.
+        let dnsServer: String = s["dns_server"]
+        cfg.dnsServer = ResolverAddress.canonical(dnsServer) == dnsServer ? dnsServer : ""
+        cfg.tunStack = s["tun_stack"]
+        cfg.tunMTU = s["tun_mtu"]
         let rows = try Row.fetchAll(db, sql: """
             SELECT l.id, l.name, l.source, l.action, t.name AS tunnel, l.description, l.builder, (l.ruleset IS NOT NULL) AS has_ruleset,
                    i.url, i.refresh_hours
@@ -292,8 +301,9 @@ final class Store: @unchecked Sendable {
             finalID = id
         }
         // The default route is global (it applies whichever profile is active); the lists written below are the active profile's.
-        try db.execute(sql: "UPDATE settings SET base_url = ?, routing_on = ?, final_action = ?, final_tunnel_id = ?, block_quic = ?, block_stun = ?, tls_fingerprint = ?, block_ipv6 = ? WHERE id = 1",
-                       arguments: [cfg.baseURL ?? "", cfg.routingOn ? 1 : 0, cfg.finalAction.rawValue, finalID, cfg.blockQUIC ? 1 : 0, cfg.blockSTUN ? 1 : 0, cfg.tlsFingerprint, cfg.blockIPv6 ? 1 : 0])
+        try db.execute(sql: "UPDATE settings SET base_url = ?, routing_on = ?, final_action = ?, final_tunnel_id = ?, block_quic = ?, block_stun = ?, tls_fingerprint = ?, block_ipv6 = ?, dns_type = ?, dns_server = ?, tun_stack = ?, tun_mtu = ? WHERE id = 1",
+                       arguments: [cfg.baseURL ?? "", cfg.routingOn ? 1 : 0, cfg.finalAction.rawValue, finalID, cfg.blockQUIC ? 1 : 0, cfg.blockSTUN ? 1 : 0, cfg.tlsFingerprint, cfg.blockIPv6 ? 1 : 0,
+                                   cfg.dnsType, cfg.dnsServer, cfg.tunStack, cfg.tunMTU])
         let profileID = try Int64.fetchOne(db, sql: "SELECT \(Store.activeProfile)") ?? 1
         var existing: [String: (id: Int64, source: String)] = [:]
         for r in try Row.fetchAll(db, sql: "SELECT id, name, source FROM lists WHERE profile_id = ?", arguments: [profileID]) { existing[r["name"]] = (r["id"], r["source"]) }
@@ -497,10 +507,14 @@ final class Store: @unchecked Sendable {
     }
 
     func bootstrap() throws -> String {
-        try queue.read { try String.fetchOne($0, sql: "SELECT bootstrap FROM settings WHERE id = 1") ?? "" }
+        let value = try queue.read { try String.fetchOne($0, sql: "SELECT bootstrap FROM settings WHERE id = 1") ?? "" }
+        // The service refuses anything but "", "system" or an address without a zone: a value from an older or hand-edited database
+        // that it would refuse (and so refuse every snapshot over) reads as automatic.
+        return value.isEmpty || value == "system" || ResolverAddress.canonical(value) != nil ? value : ""
     }
 
     func setBootstrap(_ value: String) throws {
+        guard value.isEmpty || value == "system" || ResolverAddress.canonical(value) != nil else { throw StoreError("The resolver must be an IP address.") }
         try queue.write { try $0.execute(sql: "UPDATE settings SET bootstrap = ? WHERE id = 1", arguments: [value]) }
     }
 

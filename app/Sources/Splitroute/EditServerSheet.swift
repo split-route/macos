@@ -31,6 +31,9 @@ struct EditServerSheet: View {
     /// What the test from this dialog found (nil until one ran); it runs on the options as edited, saved or not.
     @State private var trial: TunnelTest?
     @State private var trying = false
+    /// The server this one goes through, as edited here (a chain), and what it started as.
+    @State private var via: Int64?
+    @State private var loadedVia: Int64?
     /// The saved sign-in as the dialog opened, to tell a typed one from the prefilled one.
     @State private var loadedSecrets = TunnelSecrets()
 
@@ -42,7 +45,9 @@ struct EditServerSheet: View {
     private var cleanName: String { name.trimmingCharacters(in: .whitespaces) }
     private var connectsOnSave: Bool { tunnel.hasSession && !tunnel.isActive }
     private var edited: Bool { editable && !NSDictionary(dictionary: original).isEqual(to: draft) }
-    private var hasChanges: Bool { edited || cleanName != tunnel.name || (editable && kind != tunnel.protocolName) }
+    private var hasChanges: Bool { edited || cleanName != tunnel.name || (editable && kind != tunnel.protocolName) || effectiveVia != loadedVia }
+    /// A protocol that can't go through another server (the Type menu was changed) goes direct.
+    private var effectiveVia: Int64? { ChainRules.protocols.contains(kind) ? via : nil }
     /// A proxy server has nothing to save until something changed; an OpenVPN one also carries its sign-in.
     private var canSave: Bool { !working && !cleanName.isEmpty && jsonError == nil && (!editable || hasChanges || secretsChanged) }
     /// The sign-in typed here differs from what was saved: a new password after a refusal is a change on its own.
@@ -52,7 +57,7 @@ struct EditServerSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             header.padding(.horizontal, 22).padding(.top, 20).padding(.bottom, editable ? 26 : 16)
             if editable {
-                ServerEditor(name: $name, kind: $kind, draft: $draft, jsonError: $jsonError, height: 400) {
+                ServerEditor(name: $name, kind: $kind, draft: $draft, jsonError: $jsonError, height: 400, via: $via, viaChoices: model.viaChoices(for: tunnel)) {
                     if tunnel.protocolName == "openconnect" { openConnectSignIn }
                     if let g = tunnel.group { groupNote(g) }
                 }
@@ -252,6 +257,8 @@ struct EditServerSheet: View {
         name = tunnel.name
         secrets = SavedCredentials.load(tunnel.rowID) ?? TunnelSecrets()
         loadedSecrets = secrets
+        via = tunnel.viaID
+        loadedVia = tunnel.viaID
         server = Self.host(of: tunnel.serverOverride) ?? "" // an old override that carried a port shows its server; saving drops the port
         kind = tunnel.protocolName
         guard ServerForm.kinds.contains(kind) else { return }
@@ -266,7 +273,7 @@ struct EditServerSheet: View {
         defer { trying = false }
         trial = nil
         if editable {
-            trial = await model.testDraft(tunnel, kind: kind, options: draft)
+            trial = await model.testDraft(tunnel, kind: kind, options: draft, via: effectiveVia)
         } else {
             await model.testConnectivity(only: tunnel)
             trial = model.testResults[tunnel.name]
@@ -281,7 +288,7 @@ struct EditServerSheet: View {
         let refused = model.credentialsRefused.contains(tunnel.rowID)
         let s: TunnelSecrets? = asksForCredentials && !secrets.isEmpty && (secretsChanged || !refused) ? secrets : nil
         error = await model.saveServer(tunnel, name: cleanName, kind: kind, options: edited ? draft : nil, secrets: s, remember: remember,
-                                       serverOverride: isOpenVPN ? server : "", connect: connect)
+                                       serverOverride: isOpenVPN ? server : "", via: editable && effectiveVia != loadedVia ? .some(effectiveVia) : nil, connect: connect)
         if error == nil { dismiss() }
     }
 

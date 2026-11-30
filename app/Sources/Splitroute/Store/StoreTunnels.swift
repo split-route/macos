@@ -5,7 +5,7 @@ import GRDB
 // options) is a 0600 file (Secrets), checked against `sha` before it is sent to the service.
 
 extension Store {
-    private static let tunnelColumns = "id, name, kind, source_sha256, remotes, needs_auth, key_encrypted, subscription_id, warning, server_override, origin_sha256, country, country_at"
+    private static let tunnelColumns = "id, name, kind, source_sha256, remotes, needs_auth, key_encrypted, subscription_id, warning, server_override, origin_sha256, country, country_at, via_tunnel_id"
 
     private static func tunnel(_ r: Row) -> StoreTunnel {
         let remotes: String = r["remotes"]
@@ -14,7 +14,7 @@ extension Store {
                            needsAuth: (r["needs_auth"] as Int) == 1, keyEncrypted: (r["key_encrypted"] as Int) == 1,
                            subscriptionID: r["subscription_id"], warning: r["warning"],
                            serverOverride: r["server_override"], origin: r["origin_sha256"],
-                           country: r["country"], countryAt: r["country_at"])
+                           country: r["country"], countryAt: r["country_at"], viaID: r["via_tunnel_id"])
     }
 
     func tunnels() throws -> [StoreTunnel] {
@@ -133,6 +133,8 @@ extension Store {
             guard try !Store.isSelectedWhileOn(db, [id]) else { throw Store.selectedAndConnected }
             let using = try Store.listsUsing(db, id)
             guard using.isEmpty else { throw Store.inUse(using) }
+            let through = try Store.goingThrough(db, [id])
+            guard through.isEmpty else { throw Store.routeOf(through) }
             try db.execute(sql: "DELETE FROM tunnels WHERE id = ?", arguments: [id])
         }
     }
@@ -155,7 +157,7 @@ extension Store {
     /// (hash, remotes, warning). A subscription's server keeps the hash it came with in `origin_sha256`, so the next update
     /// leaves the edit alone unless the provider changed that server. `files` runs before the commit (it writes the new
     /// options beside the old file); if it throws nothing is stored.
-    func updateTunnel(_ id: Int64, name: String, kind: String? = nil, serverOverride: String? = nil,
+    func updateTunnel(_ id: Int64, name: String, kind: String? = nil, serverOverride: String? = nil, via: Int64?? = nil,
                       source: (sha: String, remotes: [String], warning: String)? = nil, files: () throws -> Void = {}) throws {
         let clean = Store.cleanName(name)
         do {
@@ -168,6 +170,12 @@ extension Store {
                 // OpenConnect asks for a sign-in when it connects, so it is stored as needing one; any other kind never does.
                 if let kind { try db.execute(sql: "UPDATE tunnels SET kind = ?, needs_auth = ? WHERE id = ?", arguments: [kind, kind == "openconnect" ? 1 : 0, id]) }
                 if let serverOverride { try db.execute(sql: "UPDATE tunnels SET server_override = ? WHERE id = ?", arguments: [serverOverride, id]) }
+                // `via`: nil leaves the route alone, .some(nil) makes the server connect directly, .some(id) goes through that server
+                // (the chain rules are checked below, in this same transaction).
+                if let via {
+                    try Store.checkViaTarget(db, id, via)
+                    try db.execute(sql: "UPDATE tunnels SET via_tunnel_id = ? WHERE id = ?", arguments: [via, id])
+                }
                 if let s = source, s.sha != (old["source_sha256"] as String) {
                     let origin: String = old["origin_sha256"]
                     let from = (old["subscription_id"] as Int64?) == nil ? "" : (origin.isEmpty ? old["source_sha256"] as String : origin)
@@ -179,6 +187,7 @@ extension Store {
                         WHERE id = ?
                         """, arguments: [s.sha, from == s.sha ? "" : from, remotes, s.warning, moved, moved, id])
                 }
+                try Store.validateChains(db) // a new protocol can break a chain (a QUIC server can't go through another, nor be gone through)
                 try files()
             }
         } catch let e as DatabaseError where e.extendedResultCode == .SQLITE_CONSTRAINT_UNIQUE {
@@ -215,6 +224,12 @@ extension Store {
             let using = try Store.listsUsingSubscription(db, id)
             guard using.isEmpty else {
                 throw StoreError("A server of this subscription is used by the rules \(using.joined(separator: ", ")); choose another server for them first.")
+            }
+            // Servers outside the group that go through one of its servers: refused with their names. Servers of the group that go
+            // through each other are fine (the key is checked when the statement ends).
+            let through = try Store.goingThrough(db, members)
+            guard through.isEmpty else {
+                throw StoreError("\(through.joined(separator: ", ")) \(through.count == 1 ? "goes" : "go") through a server of this subscription; choose another route for \(through.count == 1 ? "it" : "them") first.")
             }
             try db.execute(sql: "DELETE FROM tunnels WHERE subscription_id = ?", arguments: [id])
             try db.execute(sql: "DELETE FROM subscriptions WHERE id = ?", arguments: [id])
@@ -265,27 +280,45 @@ extension Store {
     /// Applies a sync in one transaction and marks the subscription updated now. A tunnel a list uses is never removed:
     /// the whole sync is refused and nothing changes. `files` runs before the commit with the added tunnels (IDs and
     /// final names set); if it throws, nothing is stored.
-    func sync(subscription id: Int64, _ sy: Sync, files: ([StoreTunnel]) throws -> Void) throws -> [StoreTunnel] {
+    ///
+    /// A server the provider dropped that another server goes through is **kept** (and so is whatever it goes through itself):
+    /// deleting it would send the dependent's traffic straight out. `kept` is told their row IDs, inside the transaction.
+    func sync(subscription id: Int64, _ sy: Sync, kept: ((Set<Int64>) -> Void)? = nil, files: ([StoreTunnel]) throws -> Void) throws -> [StoreTunnel] {
         try queue.write { db in
             guard try Int.fetchOne(db, sql: "SELECT count(*) FROM subscriptions WHERE id = ?", arguments: [id]) == 1 else { throw StoreError("No such subscription.") }
             let n = try Int.fetchOne(db, sql: "SELECT count(*) FROM tunnels") ?? 0
-            guard n + sy.add.count - sy.remove.count <= Store.maxTunnels else { throw StoreError("At most \(Store.maxTunnels) servers; remove some first.") }
             let now = Store.stamp()
             guard try !Store.isSelectedWhileOn(db, sy.remove) else { throw Store.selectedAndConnected }
             for tid in sy.remove {
                 let using = try Store.listsUsing(db, tid)
                 guard using.isEmpty else { throw Store.inUse(using) }
-                try db.execute(sql: "DELETE FROM tunnels WHERE id = ? AND subscription_id = ?", arguments: [tid, id])
+            }
+            // What goes: the dropped servers, less any a server that stays goes through (repeated: keeping one keeps what it goes through).
+            var going = Set(sy.remove)
+            let routes = try Row.fetchAll(db, sql: "SELECT id, via_tunnel_id FROM tunnels WHERE via_tunnel_id IS NOT NULL").map { ($0["id"] as Int64, $0["via_tunnel_id"] as Int64) }
+            var stayed = true
+            while stayed {
+                stayed = false
+                for (child, hop) in routes where going.contains(hop) && !going.contains(child) { going.remove(hop); stayed = true }
+            }
+            // The limit counts what is really removed: a kept server stays.
+            guard n + sy.add.count - going.count <= Store.maxTunnels else { throw StoreError("At most \(Store.maxTunnels) servers; remove some first.") }
+            let keptIDs = Set(sy.remove).subtracting(going)
+            if !keptIDs.isEmpty { kept?(keptIDs) }
+            // One statement, so servers of the group that go through each other leave together (the key is checked at its end).
+            if !going.isEmpty {
+                let marks = going.map { _ in "?" }.joined(separator: ",")
+                try db.execute(sql: "DELETE FROM tunnels WHERE id IN (\(marks)) AND subscription_id = ?", arguments: StatementArguments(Array(going) + [id]))
             }
             for t in sy.update {
                 // A new address means the old country may be wrong: forget it until the service answers again. (The right-hand
                 // sides of an UPDATE see the old row, so `remotes` below is still the previous address list.)
                 let remotes = t.remotes.joined(separator: "\n")
                 try db.execute(sql: """
-                    UPDATE tunnels SET source_sha256 = ?, origin_sha256 = '', remotes = ?, warning = ?, updated_at = ?,
+                    UPDATE tunnels SET source_sha256 = ?, origin_sha256 = '', remotes = ?, warning = ?, updated_at = ?, kind = ?, needs_auth = ?,
                         country = CASE WHEN lower(remotes) = lower(?) THEN country ELSE '' END, country_at = CASE WHEN lower(remotes) = lower(?) THEN country_at ELSE 0 END
                     WHERE id = ? AND subscription_id = ?
-                    """, arguments: [t.sha, remotes, t.warning, now, remotes, remotes, t.id, id])
+                    """, arguments: [t.sha, remotes, t.warning, now, t.kind, t.needsAuth ? 1 : 0, remotes, remotes, t.id, id])
             }
             var added: [StoreTunnel] = []
             for var t in sy.add {
@@ -295,6 +328,10 @@ extension Store {
                 added.append(t)
             }
             try db.execute(sql: "UPDATE subscriptions SET updated_at = ?, last_error = '' WHERE id = ?", arguments: [now, id])
+            do { try Store.validateChains(db) } catch let e as StoreError {
+                // The provider changed a server (its protocol) that a chain depends on: nothing is applied, and the person is told why.
+                throw StoreError("The update can't be applied: \(e.message)")
+            }
             try files(added)
             return added
         }

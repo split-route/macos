@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,7 +85,11 @@ type Snapshot struct {
 	// can't leak; KillSwitchLAN keeps the local network reachable meanwhile.
 	// Bootstrap is how proxy tunnels' server names are found: "" (automatic: the first of 1.1.1.1, 8.8.8.8 and 9.9.9.9 that answers a DoH query from this network), a DoH server's IP address, or
 	// "system" (the system resolver, for a network that resets DoH).
-	Bootstrap     string       `json:"bootstrap,omitempty"`
+	Bootstrap string `json:"bootstrap,omitempty"`
+	// DNS is how the tunnel's own lookups are made and Tun how the tun carries packets; nil is the default of each (UDP to
+	// 1.1.1.1, the system stack). API rev 24: a service older than that ignores both.
+	DNS           *DNSSpec     `json:"dns,omitempty"`
+	Tun           *TunSpec     `json:"tun,omitempty"`
 	KillSwitch    bool         `json:"kill_switch,omitempty"`
 	KillSwitchLAN bool         `json:"kill_switch_lan,omitempty"`
 	Tunnels       []TunnelSpec `json:"tunnels"`
@@ -95,6 +100,21 @@ type Snapshot struct {
 type FinalSpec struct {
 	Action rules.Action `json:"action,omitempty"` // direct, block or tunnel; empty means tunnel
 	Tunnel string       `json:"tunnel,omitempty"`
+}
+
+// DNSSpec is the resolver the tunnels use for what applications ask. Type is "tcp", "tls", "https" or "quic" ("" is UDP, the
+// default: "udp" is not a second spelling of it), Server an IP address in its canonical text ("" is 1.1.1.1). The encrypted
+// types check the resolver's certificate for its address.
+type DNSSpec struct {
+	Type   string `json:"type,omitempty"`
+	Server string `json:"server,omitempty"`
+}
+
+// TunSpec is how the tun carries packets: Stack "gvisor" or "mixed" ("" is the system stack, the default) and an MTU of 0
+// (the engine's default) or 1280 to 9000.
+type TunSpec struct {
+	Stack string `json:"stack,omitempty"`
+	MTU   int    `json:"mtu,omitempty"`
 }
 
 // TunnelSpec is one tunnel. An OpenVPN tunnel carries its profile text and the
@@ -111,6 +131,9 @@ type TunnelSpec struct {
 	NeedsAuth bool            `json:"needs_auth,omitempty"`
 	Username  string          `json:"username,omitempty"`
 	Password  string          `json:"password,omitempty"`
+	// Via is the ID of another tunnel of the snapshot this one connects to its own server through (a chain; see core/chain.go).
+	// API rev 25: a service older than that ignores it, so the app never sends it to one.
+	Via string `json:"via,omitempty"`
 	// KeyPassword opens the profile's encrypted client key. The engine is given the plain key, in memory only.
 	KeyPassword string `json:"key_password,omitempty"`
 }
@@ -157,9 +180,28 @@ func (s Snapshot) Validate() error {
 	if !core.ValidTLSFingerprint(s.TLSFingerprint) {
 		return fmt.Errorf("tls fingerprint %q is not one of %s", s.TLSFingerprint, strings.Join(core.TLSFingerprints, ", "))
 	}
-	if b := s.Bootstrap; b != "" && b != "system" {
-		if _, err := netip.ParseAddr(b); err != nil {
-			return fmt.Errorf("bootstrap %q must be an IP address or \"system\"", b)
+	if b := s.Bootstrap; b != "" && b != "system" && !core.ValidResolverIP(b) {
+		return fmt.Errorf("bootstrap %q must be an IP address (no zone) or \"system\"", b)
+	}
+	if d := s.DNS; d != nil {
+		if !slices.Contains([]string{"", "tcp", "tls", "https", "quic"}, d.Type) {
+			return fmt.Errorf("dns type %q is not one of tcp, tls, https, quic (UDP is the empty type)", d.Type)
+		}
+		// The canonical text of a resolver address the core accepts (no zone, not loopback, unspecified, multicast, link-local or
+		// IPv4-mapped): what the app stores, so the app and the service accept the same values.
+		if d.Server != "" {
+			a, err := netip.ParseAddr(d.Server)
+			if err != nil || a.String() != d.Server || !core.ValidResolverIP(d.Server) {
+				return fmt.Errorf("dns server %q must be an IP address in its canonical form (no zone, port, loopback, multicast or link-local address)", d.Server)
+			}
+		}
+	}
+	if t := s.Tun; t != nil {
+		if !slices.Contains([]string{"", "gvisor", "mixed"}, t.Stack) {
+			return fmt.Errorf("tun stack %q is not gvisor or mixed (the system stack is the empty one)", t.Stack)
+		}
+		if t.MTU != 0 && (t.MTU < 1280 || t.MTU > core.MaxTunMTU) {
+			return fmt.Errorf("tun mtu %d must be 0 or from 1280 to %d", t.MTU, core.MaxTunMTU)
 		}
 	}
 	if len(s.Tunnels) > MaxTunnels {
@@ -188,6 +230,13 @@ func (s Snapshot) Validate() error {
 			return fmt.Errorf("tunnel %q: a %s tunnel needs its options", t.Name, t.Protocol)
 		}
 		ids[t.ID], names[key] = true, true
+	}
+	chain := make([]core.ChainNode, len(s.Tunnels))
+	for i, t := range s.Tunnels {
+		chain[i] = core.ChainNode{ID: t.ID, Protocol: t.Protocol, Via: t.Via}
+	}
+	if err := core.CheckChains(chain); err != nil {
+		return err
 	}
 	if s.Selected != "" && !ids[s.Selected] {
 		return fmt.Errorf("the selected tunnel %q is not in the snapshot", s.Selected)
@@ -244,7 +293,7 @@ type ListCount struct {
 
 // APIRevision is bumped when the app needs something of the service that an older one would silently ignore (a new
 // snapshot field, say). The app compares it with the one it needs and says the service must be restarted.
-const APIRevision = 23 // 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
+const APIRevision = 25 // 25: a tunnel can go through another (tunnels[].via) and a server's options can hold a shadowtls object (an older service would connect directly or refuse the key: the app sends neither to one); 24: dns (type and server of the tunnels' resolver) and tun (stack and MTU) in the snapshot (an older service ignores them); 23: rules can match the sniffed protocol, client and IP version (rules.protocol, client, ip_version: an older service would drop them and match everything else); 22: OpenConnect tunnels (options plus a sign-in in the spec, sent beside them and kept in memory); 21: more protocols (hysteria, socks, http, ssh, snell, WireGuard, and WireGuard files in parse_links), tcp_multi_path allowed; 20: stats has the current connection's totals (session); 19: stats can return the per-second speeds (since_speed); 18: stats is the traffic log by 5-minute bucket (since_bucket), not running counters; 17: stats and connected_since; 16: server_country (the country of each server, offline); 15: route_test and exit_ip, block IPv6; 14: block STUN and a default TLS fingerprint; 13: test methods (tcp, icmp, connect with a URL and a timeout); 12: rules and rule-set lists (check_rules, check_ruleset); 11: keyword, regexp, port, app and process list entries; 10: automatic bootstrap resolver; 9: block QUIC; 8: .srs lists (parse_entries data); 7: key password for an encrypted OpenVPN key; 6: final route; 5: bootstrap resolver; 4: kill switch (3: OpenVPN tunnels are tested by address)
 
 // Status is what the control socket returns for `status`.
 type Status struct {

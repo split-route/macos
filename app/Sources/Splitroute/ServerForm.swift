@@ -16,6 +16,8 @@ enum ServerForm {
 
     enum Kind {
         case text, secret, toggle, list
+        /// Several lines of PEM text (a certificate, a key), stored as sing-box's array of lines.
+        case pem
         /// A number that is only typed (a port).
         case int
         case choice([Choice])
@@ -37,6 +39,8 @@ enum ServerForm {
         var advanced = false
         /// A secret that may stay empty (a SOCKS password, a pre-shared key).
         var optional = false
+        /// A list whose values are numbers (WireGuard's `reserved` is three bytes).
+        var ints = false
         var visible: (Options) -> Bool = { _ in true }
         /// The value a choice shows when it isn't the key's own (the security is two keys).
         var read: ((Options) -> String)?
@@ -86,20 +90,24 @@ enum ServerForm {
         }
     }
 
-    static func list(_ o: Options, _ path: [String]) -> String {
-        switch value(o, path) {
-        case let a as [String]: return a.joined(separator: ", ")
-        case let s as String: return s
-        default: return ""
-        }
-    }
+    static func list(_ o: Options, _ path: [String]) -> String { list_(o, path).joined(separator: ", ") }
 
     static func list_(_ o: Options, _ path: [String]) -> [String] {
         switch value(o, path) {
         case let a as [String]: return a
+        case let a as [Any]: return a.compactMap { x in (x as? String) ?? (x as? NSNumber).map { $0.stringValue } }
         case let s as String: return [s]
         default: return []
         }
+    }
+
+    /// PEM text as the person sees it: the lines of the option, one per line.
+    static func pem(_ o: Options, _ path: [String]) -> String { list_(o, path).joined(separator: "\n") }
+
+    /// PEM text becomes sing-box's array of lines; blank lines go and an empty text removes the key.
+    static func setPEM(_ o: inout Options, _ path: [String], _ s: String) {
+        let lines = s.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        set(&o, path, lines.isEmpty ? nil : lines)
     }
 
     /// Sets the value at `path`, creating the objects and lists on the way; nil removes it and what it leaves empty.
@@ -135,9 +143,10 @@ enum ServerForm {
     /// A false switch removes its key: for every key here, absent means off.
     static func setBool(_ o: inout Options, _ path: [String], _ on: Bool) { set(&o, path, on ? true : nil) }
 
-    static func setList(_ o: inout Options, _ path: [String], _ s: String) {
+    static func setList(_ o: inout Options, _ path: [String], _ s: String, ints: Bool = false) {
         let items = s.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        set(&o, path, items.isEmpty ? nil : items)
+        // A number that isn't one yet stays text, so typing "1, 2" doesn't lose its place; `problem` refuses it before saving.
+        set(&o, path, items.isEmpty ? nil : (ints ? items.map { Int($0) as Any? ?? $0 } : items.map { $0 as Any }))
     }
 
     /// What the choice at `field` offers: its own, plus the current value when the options hold one it doesn't list.
@@ -229,6 +238,10 @@ enum ServerForm {
         if ["vless", "vmess", "trojan"].contains(kind) {
             out.append(Section(title: "Transport", tab: .transport, fields: transport()))
         }
+        if kind == "wireguard" {
+            for i in 1..<maxPeers { out.append(Section(title: "Peer \(i + 1)", tab: .connection, fields: wireguardPeer(i))) }
+        }
+        if shadowTLSKinds.contains(kind) { out.append(Section(title: "ShadowTLS", tab: .security, fields: shadowTLS(kind))) }
         if multiplexed.contains(kind) { out.append(Section(title: "Multiplex", tab: .connection, fields: multiplex())) }
         let adv = dial(kind)
         if !adv.isEmpty { out.append(Section(title: "Advanced", tab: .connection, fields: adv)) }
@@ -364,12 +377,39 @@ enum ServerForm {
             Field(title: "Peer public key", path: ["peers", "0", "public_key"], kind: .text),
             Field(title: "Pre-shared key", path: ["peers", "0", "pre_shared_key"], kind: .secret, optional: true),
             Field(title: "Allowed IPs", path: ["peers", "0", "allowed_ips"], kind: .list, placeholder: "0.0.0.0/0, ::/0"),
+            Field(title: "Reserved bytes", path: ["peers", "0", "reserved"], kind: .list, placeholder: "1, 2, 3", hint: "Three numbers some services (Cloudflare WARP) ask for.", advanced: true, ints: true),
             Field(title: "Keepalive (s)", path: ["peers", "0", "persistent_keepalive_interval"], kind: .stepper(range: 1...65535, start: 25), advanced: true),
             Field(title: "MTU", path: ["mtu"], kind: .stepper(range: 576...65535, start: 1408), advanced: true),
             Field(title: "Listen port", path: ["listen_port"], kind: .int, placeholder: "Random", advanced: true),
             Field(title: "Name", path: ["name"], kind: .text, advanced: true),
             Field(title: "UDP timeout", path: ["udp_timeout"], kind: .text, placeholder: "5m", advanced: true),
             Field(title: "Workers", path: ["workers"], kind: .stepper(range: 1...64, start: 2), advanced: true),
+        ]
+    }
+
+    /// Protocols that can sit behind ShadowTLS, a TCP transport in front of them: the engine makes a second outbound from the `shadowtls`
+    /// object of the options (the core's, not a sing-box key) and sends the server through it. Shadowsocks needs UDP over TCP then,
+    /// or its DNS and other UDP would not work.
+    static let shadowTLSKinds: Set<String> = ["shadowsocks", "vmess", "trojan", "vless"]
+
+    private static func shadowTLS(_ kind: String) -> [Field] {
+        let on: (Options) -> Bool = { value($0, ["shadowtls"]) is [String: Any] }
+        let versionOf: (Options) -> Int = { (value($0, ["shadowtls", "version"]) as? NSNumber)?.intValue ?? 1 }
+        return [
+            Field(title: "ShadowTLS", path: ["shadowtls", "version"],
+                  kind: c([("", "Off"), ("1", "Version 1"), ("2", "Version 2"), ("3", "Version 3")]),
+                  hint: "Hides the connection inside a TLS handshake with another site. The server must run ShadowTLS too.",
+                  read: { on($0) ? String(versionOf($0)) : "" },
+                  apply: { o, v in
+                      guard let n = Int(v) else { set(&o, ["shadowtls"], nil); return }
+                      var st = (value(o, ["shadowtls"]) as? Options) ?? [:]
+                      st["version"] = n
+                      o["shadowtls"] = st
+                      if kind == "shadowsocks" { set(&o, ["udp_over_tcp"], true) }
+                  }),
+            Field(title: "ShadowTLS password", path: ["shadowtls", "password"], kind: .secret, visible: { on($0) && versionOf($0) >= 2 }),
+            Field(title: "ShadowTLS server name", path: ["shadowtls", "server_name"], kind: .text, placeholder: "www.example.com",
+                  hint: "The site the handshake asks for: one the ShadowTLS server relays to.", visible: on),
         ]
     }
 
@@ -388,6 +428,26 @@ enum ServerForm {
             Field(title: "Reconnect for", path: ["reconnect_timeout"], kind: .text, placeholder: "1m", advanced: true),
             Field(title: "User agent", path: ["user_agent"], kind: .text, placeholder: "Default", advanced: true),
             Field(title: "Reported OS", path: ["reported_os"], kind: withDefault(["linux", "linux-64", "win", "mac-intel", "android", "apple-ios"]), advanced: true),
+        ]
+    }
+
+    /// Another WireGuard peer (the first is in the Server card): up to `maxPeers` in the form, more in the JSON tab. The next peer
+    /// shows once the one before has an address.
+    static let maxPeers = 4
+    private static func wireguardPeer(_ i: Int) -> [Field] {
+        let p = String(i)
+        let shown: (Options) -> Bool = { i == 1 || !string($0, ["peers", String(i - 1), "address"]).trimmingCharacters(in: .whitespaces).isEmpty }
+        func f(_ title: String, _ key: String, _ kind: Kind, _ placeholder: String = "", optional: Bool = false, ints: Bool = false) -> Field {
+            Field(title: title, path: ["peers", p, key], kind: kind, placeholder: placeholder, optional: optional, ints: ints, visible: shown)
+        }
+        return [
+            f("Peer address", "address", .text, "Another peer's address", optional: true),
+            f("Peer port", "port", .int, "51820"),
+            f("Peer public key", "public_key", .text),
+            f("Pre-shared key", "pre_shared_key", .secret, optional: true),
+            f("Allowed IPs", "allowed_ips", .list, "10.1.0.0/24"),
+            f("Keepalive (s)", "persistent_keepalive_interval", .stepper(range: 1...65535, start: 25)),
+            f("Reserved bytes", "reserved", .list, "1, 2, 3", ints: true),
         ]
     }
 
@@ -442,6 +502,9 @@ enum ServerForm {
             adv("Handshake timeout", "handshake_timeout", kind: .text, placeholder: "15s"),
             adv("ECH", "ech", "enabled", kind: .toggle),
             adv("ECH query name", "ech", "query_server_name", kind: .text),
+            adv("CA certificate (PEM)", "certificate", kind: .pem, placeholder: "-----BEGIN CERTIFICATE-----"),
+            adv("Client certificate (PEM)", "client_certificate", kind: .pem, placeholder: "-----BEGIN CERTIFICATE-----"),
+            adv("Client key (PEM)", "client_key", kind: .pem, placeholder: "-----BEGIN PRIVATE KEY-----"),
             adv("Spoof", "spoof", kind: .text),
             adv("Spoof method", "spoof_method", kind: withDefault(["wrong-sequence", "wrong-checksum", "wrong-ack", "wrong-md5", "wrong-timestamp"])),
         ]
@@ -566,6 +629,16 @@ enum ServerForm {
             if string(o, ["peers", "0", "address"]).trimmingCharacters(in: .whitespaces).isEmpty { return "The peer's address is empty." }
             guard let port = value(o, ["peers", "0", "port"]) as? Int, (1...65535).contains(port) else { return "The peer's port must be a number from 1 to 65535." }
             if string(o, ["peers", "0", "public_key"]).isEmpty { return "The peer's public key is empty." }
+            for i in 0..<maxPeers {
+                let p = String(i), n = i + 1
+                if let why = reservedProblem(o, ["peers", p, "reserved"]) { return "Peer \(n): \(why)" }
+                guard i > 0 else { continue }
+                let blank = string(o, ["peers", p, "address"]).trimmingCharacters(in: .whitespaces).isEmpty
+                if blank && string(o, ["peers", p, "public_key"]).isEmpty { continue } // an empty extra peer is dropped on save
+                if blank { return "Peer \(n): the address is empty." }
+                guard let port = value(o, ["peers", p, "port"]) as? Int, (1...65535).contains(port) else { return "Peer \(n): the port must be a number from 1 to 65535." }
+                if string(o, ["peers", p, "public_key"]).isEmpty { return "Peer \(n): the public key is empty." }
+            }
         } else if kind == "openconnect" {
             let server = string(o, ["server"]).trimmingCharacters(in: .whitespaces)
             if server.isEmpty { return "The address is empty." }
@@ -573,6 +646,16 @@ enum ServerForm {
         } else {
             if string(o, ["server"]).trimmingCharacters(in: .whitespaces).isEmpty { return "The address is empty." }
             guard let port = value(o, ["server_port"]) as? Int, (1...65535).contains(port) else { return "The port must be a number from 1 to 65535." }
+        }
+        if let st = value(o, ["shadowtls"]) as? Options {
+            let version = (st["version"] as? NSNumber)?.intValue ?? 1
+            let name = string(o, ["shadowtls", "server_name"]).trimmingCharacters(in: .whitespaces)
+            if name.isEmpty || name.contains("/") || name.contains(" ") { return "ShadowTLS needs the server name its handshake asks for (a host name, like www.example.com)." }
+            if version >= 2 && string(o, ["shadowtls", "password"]).isEmpty { return "ShadowTLS version \(version) needs a password." }
+            if kind == "shadowsocks" && !bool(o, ["udp_over_tcp"]) { return "Shadowsocks behind ShadowTLS needs UDP over TCP (under Advanced)." }
+        }
+        if list_(o, ["tls", "client_certificate"]).isEmpty != list_(o, ["tls", "client_key"]).isEmpty {
+            return "A client certificate needs its key, and the key its certificate."
         }
         for f in sections(kind).flatMap(\.fields) where f.visible(o) && !f.optional {
             if case .secret = f.kind, string(o, f.path).isEmpty { return "\(f.title) is empty." }
@@ -584,11 +667,25 @@ enum ServerForm {
         return nil
     }
 
+    /// "Reserved bytes" must be three numbers from 0 to 255, or nothing.
+    private static func reservedProblem(_ o: Options, _ path: [String]) -> String? {
+        guard let a = value(o, path) as? [Any], !a.isEmpty else { return nil }
+        let bytes = a.compactMap { ($0 as? NSNumber)?.intValue }
+        return bytes.count == 3 && a.count == 3 && bytes.allSatisfy({ (0...255).contains($0) }) ? nil : "reserved bytes are three numbers from 0 to 255."
+    }
+
     /// The keys that follow from others: a fingerprint turns uTLS on, Reality needs one (Chrome, as the importer does),
     /// and a server name nobody typed is no key at all.
     static func normalized(_ o: Options) -> Options {
         var o = o
         if o["server"] != nil { setString(&o, ["server"], string(o, ["server"]).trimmingCharacters(in: .whitespaces)) }
+        // An extra WireGuard peer nobody filled in is not a peer.
+        if o["peers"] != nil {
+            for i in stride(from: maxPeers - 1, through: 1, by: -1)
+            where string(o, ["peers", String(i), "address"]).trimmingCharacters(in: .whitespaces).isEmpty && string(o, ["peers", String(i), "public_key"]).isEmpty {
+                set(&o, ["peers", String(i)], nil)
+            }
+        }
         if o["tls"] != nil {
             if !string(o, ["tls", "utls", "fingerprint"]).isEmpty {
                 set(&o, ["tls", "utls", "enabled"], true)

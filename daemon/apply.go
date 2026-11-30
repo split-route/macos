@@ -53,6 +53,21 @@ func desiredTunnels(ts []api.TunnelSpec, selected string, ls []api.ListSpec, fin
 			want[t.ID] = true
 		}
 	}
+	// A server is loaded with every server it goes through (chains are made of stateless proxies, so that opens no login).
+	byID := map[string]api.TunnelSpec{}
+	for _, t := range ts {
+		byID[t.ID] = t
+	}
+	for _, t := range ts {
+		for cur, hops := t, 0; want[t.ID] && cur.Via != "" && hops <= core.MaxChainHops; hops++ {
+			next, ok := byID[cur.Via]
+			if !ok {
+				break
+			}
+			want[next.ID] = true
+			cur = next
+		}
+	}
 	return want
 }
 
@@ -117,6 +132,16 @@ func (a *app) Apply(s api.Snapshot) error {
 	a.host.setBlockIPv6(s.BlockIPv6)
 	a.host.setStats(s.Stats)
 	a.host.setTLSFingerprint(s.TLSFingerprint)
+	var dns api.DNSSpec
+	if s.DNS != nil {
+		dns = *s.DNS
+	}
+	a.host.setDNS(dns.Type, dns.Server)
+	var tun api.TunSpec
+	if s.Tun != nil {
+		tun = *s.Tun
+	}
+	a.host.setTun(tun.Stack, tun.MTU)
 	a.host.setVPN(s.VPN)
 	a.reconcile(s)
 	a.rememberRouting(s)
@@ -251,8 +276,10 @@ func entriesOf(format string, entries []string, text string) (rules.Entries, lis
 func (a *app) reconcile(s api.Snapshot) {
 	a.rememberEndpoints(s.Tunnels)
 	byID := map[string]bool{}
+	names := map[string]string{}
 	for _, t := range s.Tunnels {
 		byID[t.ID] = true
+		names[t.ID] = t.Name
 	}
 	for _, id := range a.host.known() { // removed in the app: stop wanting it
 		if !byID[id] {
@@ -268,7 +295,7 @@ func (a *app) reconcile(s api.Snapshot) {
 		loaded := wanted || a.host.isWaiting(t.ID)
 		switch {
 		case want[t.ID] && !a.host.isFailed(t.ID):
-			if err := a.connect(t); err != nil {
+			if err := a.connect(t, names[t.Via]); err != nil {
 				log.Printf("tunnel %s: %v", t.Name, err)
 				a.host.markFailed(t.ID, err.Error())
 			}
@@ -282,7 +309,9 @@ func (a *app) reconcile(s api.Snapshot) {
 // name, so a renamed tunnel is renamed in place and a changed one reconnects.
 func fingerprint(t api.TunnelSpec) string {
 	h := sha256.New()
-	for _, p := range []string{t.Protocol, t.Profile, string(t.Options), t.Username, t.Password, t.KeyPassword} {
+	// The route (Via) is part of what a tunnel is: a server moved behind another, or out from behind it, must be rebuilt, never left
+	// as the engine has it (it would keep its old path, silently).
+	for _, p := range []string{t.Protocol, t.Profile, string(t.Options), t.Username, t.Password, t.KeyPassword, t.Via} {
 		fmt.Fprintf(h, "%d:%s|", len(p), p)
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -306,7 +335,7 @@ func lacksCredentials(t api.TunnelSpec) bool {
 // connect asks the host for a tunnel; one that needs credentials and has none
 // waits for the app to send them in the next snapshot. A tunnel the host already
 // runs from the same source is left alone.
-func (a *app) connect(t api.TunnelSpec) error {
+func (a *app) connect(t api.TunnelSpec, viaName string) error {
 	if lacksCredentials(t) {
 		if _, _, wanted := a.host.loaded(t.ID); wanted {
 			a.host.disconnect(t.ID) // its credentials are gone
@@ -327,7 +356,7 @@ func (a *app) connect(t api.TunnelSpec) error {
 	if err != nil {
 		return err
 	}
-	a.host.connectSig(t.ID, t.Name, t.Protocol, opts, sig)
+	a.host.connectChain(t.ID, t.Name, t.Protocol, opts, sig, t.Via, viaName)
 	return nil
 }
 

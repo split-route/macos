@@ -234,7 +234,7 @@ final class AppModel: ObservableObject {
         do {
             let s = try await ServiceClient.status()
             service = s
-            link?.saw(bootID: s.bootID)
+            link?.saw(bootID: s.bootID, apiRev: s.apiRev)
             if let lost = connError {
                 connError = nil
                 // An action that failed only because the service was down is moot now.
@@ -339,6 +339,8 @@ final class AppModel: ObservableObject {
                             remotes: t.remotes.isEmpty ? nil : t.remotes, serverOverride: t.serverOverride, needsAuth: t.needsAuth, keyEncrypted: t.keyEncrypted,
                             state: ws?.state ?? .disconnected)
             tn.rowID = t.id
+            tn.viaID = t.viaID
+            tn.viaName = t.viaID.flatMap { id in stored.first { $0.id == id }?.name }
             tn.country = t.country
             if let ws { (tn.error, tn.need, tn.localIP, tn.since) = (ws.error?.nilIfEmpty, ws.need?.nilIfEmpty, ws.localIP?.nilIfEmpty, ws.since) }
             if let why = link.problems[t.coreID] { tn.state = .failed; tn.error = why }

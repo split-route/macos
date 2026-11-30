@@ -1,6 +1,9 @@
 import Design
 import SwiftUI
 
+/// A server another one may be made to go through.
+struct ViaChoice: Hashable { let id: Int64; let name: String }
+
 /// The tabs and fields of a proxy server: Connection (Name and Type first), Transport, Security and the JSON of every key.
 /// The edit dialog and the Add dialog's Manual tab share it, so a server is edited the same way as it is made.
 /// `extra` is shown at the end of the Connection tab.
@@ -13,6 +16,10 @@ struct ServerEditor<Extra: View>: View {
     var height: CGFloat = 400
     /// The tabs stay above the scrolling form (the edit dialog); false: they are the first thing in it and scroll away with it.
     var pinsTabs = true
+    /// The server this one connects to its own server through (a chain), and the servers it may be set to: shown on the Connection
+    /// tab for the protocols that can; nil binding: no such row (the Add dialog).
+    var via: Binding<Int64?>?
+    var viaChoices: [ViaChoice] = []
     @ViewBuilder let extra: Extra
 
     @State private var tab = ServerForm.Tab.connection
@@ -59,9 +66,21 @@ struct ServerEditor<Extra: View>: View {
                 nameRow
                 divider
                 shell("Type") { typeMenu }
+                if let via, ChainRules.protocols.contains(kind) {
+                    divider
+                    shell("Connect through", subtitle: "Reach this server by way of another one. TCP and ping tests still reach this server directly.") { viaMenu(via) }
+                }
             }
             card { fieldRows(main) }
             notes(main)
+            // More WireGuard peers: each when the one before has an address.
+            ForEach(sections.filter { $0.title.hasPrefix("Peer ") }, id: \.title) { peer in
+                let fields = shown(peer.fields)
+                if !fields.isEmpty {
+                    Text(peer.title).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color).padding(.horizontal, 14)
+                    card { fieldRows(fields) }
+                }
+            }
             if let mux = sections.first(where: { $0.title == "Multiplex" }) {
                 let fields = shown(mux.fields)
                 card { fieldRows(fields) }
@@ -155,6 +174,7 @@ struct ServerEditor<Extra: View>: View {
         switch f.kind {
         case .toggle: return ServerForm.bool(draft, f.path)
         case .choice, .segmented: return ServerForm.current(f, draft) != (ServerForm.choices(f, ServerForm.Options()).first?.value ?? "")
+        case .pem, .list: return !ServerForm.list_(draft, f.path).isEmpty
         default: return !ServerForm.string(draft, f.path).isEmpty
         }
     }
@@ -186,6 +206,17 @@ struct ServerEditor<Extra: View>: View {
             inline(f.title) {
                 TextField(f.title, text: f.isList ? list(f) : text(f), prompt: Text(f.placeholder).foregroundColor(.secondary)).labelsHidden().darkField(mono: true)
             }
+        case .pem:
+            VStack(alignment: .leading, spacing: 6) {
+                Text(f.title).font(TypeScale.body)
+                TextEditor(text: Binding(get: { ServerForm.pem(draft, f.path) }, set: { ServerForm.setPEM(&draft, f.path, $0) }))
+                    .font(.system(size: 11.5, design: .monospaced)).scrollContentBackground(.hidden).autocorrectionDisabled()
+                    .frame(height: 84).padding(6)
+                    .background(Flat.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Flat.cardEdge, lineWidth: 0.5))
+                    .accessibilityLabel(f.title)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
         case .secret:
             inline(f.title) { SecretField(title: f.title, text: text(f)) }
         case .int:
@@ -275,6 +306,15 @@ struct ServerEditor<Extra: View>: View {
         .buttonStyle(.plain).accessibilityLabel(label)
     }
 
+    private func viaMenu(_ via: Binding<Int64?>) -> some View {
+        let none: Int64 = -1
+        let current = via.wrappedValue
+        let title = current.flatMap { id in viaChoices.first { $0.id == id }?.name } ?? (current == nil ? "Directly" : "Unavailable")
+        return SelectMenu(title: title, options: [none] + viaChoices.map(\.id), label: { id in id == none ? "Directly" : viaChoices.first { $0.id == id }?.name ?? "" },
+                          selected: current ?? none) { via.wrappedValue = $0 == none ? nil : $0 }
+            .accessibilityLabel("Connect through")
+    }
+
     /// The protocol; another one keeps what the two have in common and the person fills in the rest.
     private var typeMenu: some View {
         SelectMenu(title: ServerForm.label(kind), options: ServerForm.order, label: { ServerForm.label($0) }, selected: kind) { new in
@@ -290,7 +330,7 @@ struct ServerEditor<Extra: View>: View {
         Binding(get: { ServerForm.string(draft, f.path) }, set: { ServerForm.setString(&draft, f.path, $0) })
     }
     private func list(_ f: ServerForm.Field) -> Binding<String> {
-        Binding(get: { ServerForm.list(draft, f.path) }, set: { ServerForm.setList(&draft, f.path, $0) })
+        Binding(get: { ServerForm.list(draft, f.path) }, set: { ServerForm.setList(&draft, f.path, $0, ints: f.ints) })
     }
     private func toggle(_ f: ServerForm.Field) -> Binding<Bool> {
         Binding(get: { ServerForm.bool(draft, f.path) }, set: { ServerForm.setBool(&draft, f.path, $0) })

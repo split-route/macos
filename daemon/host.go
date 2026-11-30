@@ -58,6 +58,8 @@ type wantedTunnel struct {
 	protocol string // the core's protocol name
 	options  json.RawMessage
 	sig      string // fingerprint of what the options were built from; Apply skips a tunnel that still matches
+	via      string // the tunnel this one connects to its own server through (core.Tunnel.Via), "" for none
+	viaName  string // its name, for the message when it isn't available
 }
 
 // view is what the API shows for a tunnel.
@@ -68,6 +70,9 @@ type view struct {
 	local, remote string
 	since         time.Time
 	wasConnected  bool
+	// waiting: the tunnel is held out of the engine because a server it goes through isn't available. It reads as failed (with
+	// the reason) but is not a lasting failure: it is worked out again on every apply and comes back by itself when the hop does.
+	waiting bool
 }
 
 // host runs the core engine for the tunnels the user wants. Rules it keeps,
@@ -102,6 +107,10 @@ type host struct {
 	stats     bool            // count the bytes the engine carries (core.Config.Stats); a tracker is only attached as the engine starts
 	vpnSince  time.Time       // when the VPN switch was turned on; zero while it is off
 	tlsPrint  string          // core.Config.TLSFingerprint
+	dnsType   string          // core.DNS.Type: how the tunnels' resolver is asked
+	dnsServer string          // core.DNS.Remote
+	tunStack  string          // core.Inbound.Stack (tun mode)
+	tunMTU    int             // core.Inbound.MTU (tun mode)
 	final     api.FinalSpec   // where traffic no list matches goes; the tunnel is named, like a list's
 	bootstrap string          // core.DNS.Bootstrap: how proxy tunnels' servers are found by name
 	wanted    []*wantedTunnel // the tunnels the engine loads
@@ -165,7 +174,7 @@ func (h *host) setVPN(on bool) {
 		h.wanted = nil
 		h.waiting = map[string]string{}
 		for id, v := range h.views {
-			if v.state != api.Failed {
+			if v.state != api.Failed || v.waiting {
 				*h.views[id] = view{state: api.Disconnected}
 			}
 		}
@@ -188,6 +197,28 @@ func (h *host) setBootstrap(b string) {
 		return
 	}
 	h.bootstrap = b
+	h.scheduleLocked()
+}
+
+// setDNS chooses the resolver the tunnels use; a change restarts the engine.
+func (h *host) setDNS(typ, server string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.dnsType == typ && h.dnsServer == server {
+		return
+	}
+	h.dnsType, h.dnsServer = typ, server
+	h.scheduleLocked()
+}
+
+// setTun chooses how the tun carries packets; a change restarts the engine.
+func (h *host) setTun(stack string, mtu int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.tunStack == stack && h.tunMTU == mtu {
+		return
+	}
+	h.tunStack, h.tunMTU = stack, mtu
 	h.scheduleLocked()
 }
 
@@ -318,7 +349,7 @@ func (h *host) isFailed(id string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	v := h.views[id]
-	return v != nil && v.state == api.Failed
+	return v != nil && v.state == api.Failed && !v.waiting // waiting for a hop is not a failure of its own
 }
 
 // retry forgets that a tunnel failed, so it may be loaded again: the user asked.
@@ -346,15 +377,21 @@ func (h *host) connectProtocol(id, name, protocol string, options json.RawMessag
 
 // connectSig is connectProtocol for a tunnel Apply built from a fingerprinted source.
 func (h *host) connectSig(id, name, protocol string, options json.RawMessage, sig string) {
+	h.connectChain(id, name, protocol, options, sig, "", "")
+}
+
+// connectChain is connectSig for a tunnel that goes through another (via, by ID, and its name for messages).
+func (h *host) connectChain(id, name, protocol string, options json.RawMessage, sig, via, viaName string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.waiting, id)
 	v := h.viewLocked(id)
 	*v = view{state: api.Connecting}
 	if i := h.wantedIndex(id); i >= 0 {
-		h.wanted[i].options, h.wanted[i].name, h.wanted[i].protocol, h.wanted[i].sig = options, name, protocol, sig
+		w := h.wanted[i]
+		w.options, w.name, w.protocol, w.sig, w.via, w.viaName = options, name, protocol, sig, via, viaName
 	} else {
-		h.wanted = append(h.wanted, &wantedTunnel{id: id, name: name, protocol: protocol, options: options, sig: sig})
+		h.wanted = append(h.wanted, &wantedTunnel{id: id, name: name, protocol: protocol, options: options, sig: sig, via: via, viaName: viaName})
 	}
 	h.scheduleLocked()
 }
@@ -482,12 +519,56 @@ func (h *host) applyNow() {
 	h.applyLocked()
 }
 
-var badTunnelRE = regexp.MustCompile(`\[t-([a-z0-9_-]+)\]`)
+// badTunnelRE finds the tunnel an engine error names: its tag, or its ShadowTLS outbound's ("stls/t-<id>", which no tunnel ID
+// can be), which is the same tunnel's.
+var badTunnelRE = regexp.MustCompile(`\[(?:stls/)?t-([a-z0-9_-]+)\]`)
+
+// blockedLocked is the wanted tunnels that can't be given to the engine now, by ID, with the name of the hop they wait for: the
+// ones that go through a server that is not wanted (it failed, or isn't loaded yet), and, repeated, the ones that go through those.
+// The engine would refuse the whole config for a missing hop, and a server must never fall back to connecting directly. Nothing
+// here is remembered: it is worked out again on every apply, so a server whose hop comes back (retried, edited, applied a moment
+// later) is let in again without anyone asking.
+func (h *host) blockedLocked() map[string]string {
+	blocked := map[string]string{}
+	for changed := true; changed; {
+		changed = false
+		for _, w := range h.wanted {
+			if _, done := blocked[w.id]; done || w.via == "" {
+				continue
+			}
+			_, hopBlocked := blocked[w.via]
+			if h.wantedIndex(w.via) < 0 || hopBlocked {
+				name := w.viaName
+				if name == "" {
+					name = w.via
+				}
+				blocked[w.id] = name
+				changed = true
+			}
+		}
+	}
+	return blocked
+}
+
+// markWaitingLocked shows the blocked tunnels as waiting for their hop, and lets back in (as connecting) the ones that were waiting
+// and no longer are.
+func (h *host) markWaitingLocked(blocked map[string]string) {
+	for _, w := range h.wanted {
+		v := h.viewLocked(w.id)
+		if hop, ok := blocked[w.id]; ok {
+			*v = view{state: api.Failed, err: fmt.Sprintf("waiting for %s, which it goes through, to be available", hop), waiting: true}
+		} else if v.waiting {
+			*v = view{state: api.Connecting}
+		}
+	}
+}
 
 func (h *host) applyLocked() {
 	// Each failed pass drops one tunnel, so this ends.
 	for attempt := 0; attempt <= len(h.wanted)+1; attempt++ {
-		if !h.vpnOn || len(h.wanted) == 0 || h.wantedIndex(h.selected) < 0 {
+		blocked := h.blockedLocked()
+		h.markWaitingLocked(blocked)
+		if _, selectedBlocked := blocked[h.selected]; !h.vpnOn || len(h.wanted) == 0 || h.wantedIndex(h.selected) < 0 || selectedBlocked {
 			h.stopLocked()
 			h.err = ""
 			return
@@ -549,7 +630,7 @@ func (h *host) discardLocked() {
 func (h *host) stopLocked() {
 	h.discardLocked()
 	for id, v := range h.views {
-		if v.state != api.Failed && v.state != api.NeedsAuth {
+		if (v.state != api.Failed && v.state != api.NeedsAuth) || v.waiting {
 			*h.views[id] = view{state: api.Disconnected}
 		}
 	}
@@ -560,10 +641,19 @@ func (h *host) buildLocked() core.Config {
 	if bootstrap == "" {
 		bootstrap = defaultBootstrap
 	}
-	cfg := core.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockIPv6: h.blockIPv6, Stats: h.stats, TLSFingerprint: h.tlsPrint, Inbound: h.inbound, DNS: core.DNS{Bootstrap: bootstrap}, Log: core.Log{Level: "info"}}
+	inbound := h.inbound
+	if inbound.Mode == "" || inbound.Mode == "tun" { // the stack and the MTU are the tun's
+		inbound.Stack, inbound.MTU = h.tunStack, h.tunMTU
+	}
+	cfg := core.Config{WorkDir: h.workDir, Default: h.selected, BlockQUIC: h.blockQUIC, BlockSTUN: h.blockSTUN, BlockIPv6: h.blockIPv6, Stats: h.stats, TLSFingerprint: h.tlsPrint, Inbound: inbound,
+		DNS: core.DNS{Bootstrap: bootstrap, Type: h.dnsType, Remote: h.dnsServer}, Log: core.Log{Level: "info"}}
 	byName := map[string]string{}
+	blocked := h.blockedLocked()
 	for _, w := range h.wanted {
-		cfg.Tunnels = append(cfg.Tunnels, core.Tunnel{ID: w.id, Name: w.name, Protocol: w.protocol, Options: w.options})
+		if _, held := blocked[w.id]; held {
+			continue // waits for its hop; lists and the default route that name it are blocked below, like any tunnel that isn't connected
+		}
+		cfg.Tunnels = append(cfg.Tunnels, core.Tunnel{ID: w.id, Name: w.name, Protocol: w.protocol, Options: w.options, Via: w.via})
 		byName[strings.ToLower(w.name)] = w.id
 	}
 	h.warns = nil

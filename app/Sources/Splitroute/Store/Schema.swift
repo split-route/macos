@@ -481,5 +481,24 @@ ALTER TABLE subscriptions ADD COLUMN udp_relay      TEXT    NOT NULL DEFAULT '' 
 ALTER TABLE subscriptions ADD COLUMN allow_insecure TEXT    NOT NULL DEFAULT '' CHECK (allow_insecure IN ('', 'on', 'off'));
 ALTER TABLE subscriptions ADD COLUMN tcp_fast_open  TEXT    NOT NULL DEFAULT '' CHECK (tcp_fast_open IN ('', 'on', 'off'));
 """#,
+#"""
+-- How the tunnel's own DNS lookups are made: the transport ('' = UDP, the default) and the resolver's IP address
+-- ('' = 1.1.1.1), and how the tun carries packets: the stack ('' = system, the default) and the MTU (0 = the engine's
+-- default; at most 9000: a larger one was never tried on a real tun). Each default has one spelling: UDP and the system
+-- stack are '', never 'udp' or 'system'.
+ALTER TABLE settings ADD COLUMN dns_type   TEXT    NOT NULL DEFAULT '' CHECK (dns_type IN ('', 'tcp', 'tls', 'https', 'quic'));
+ALTER TABLE settings ADD COLUMN dns_server TEXT    NOT NULL DEFAULT '' CHECK (length(dns_server) <= 45);
+ALTER TABLE settings ADD COLUMN tun_stack  TEXT    NOT NULL DEFAULT '' CHECK (tun_stack IN ('', 'gvisor', 'mixed'));
+ALTER TABLE settings ADD COLUMN tun_mtu    INTEGER NOT NULL DEFAULT 0 CHECK (tun_mtu = 0 OR tun_mtu BETWEEN 1280 AND 9000);
+"""#,
+#"""
+-- A server can connect to its own server through another server of this table (a chain). NULL: directly. A server that
+-- others go through can't be deleted while they do (the key, checked when the statement ends), and a server can't go
+-- through itself (longer loops are refused by one validator, Store.validateChains, and by the service and the core).
+-- A future rebuild of `tunnels` must keep this column, its self-reference check and its index.
+ALTER TABLE tunnels ADD COLUMN via_tunnel_id INTEGER REFERENCES tunnels(id)
+    CHECK (via_tunnel_id IS NULL OR via_tunnel_id <> id);
+CREATE INDEX tunnels_via ON tunnels (via_tunnel_id);
+"""#,
     ]
 }

@@ -73,6 +73,21 @@ extension AppModel {
         await edit("tlsFingerprint") { try self.update { var c = $0; c.tlsFingerprint = fp; return c } }
     }
 
+    /// How the tunnels' DNS lookups are made: the transport and the resolver's address. An address is stored in its canonical text.
+    func setDNS(type: String, server: String) async {
+        await edit("dns") {
+            guard server.trimmingCharacters(in: .whitespaces).isEmpty || ResolverAddress.canonical(server) != nil else {
+                throw StoreError("The DNS server must be an IP address, like 1.1.1.1 or 2606:4700:4700::1111.")
+            }
+            try self.update { var c = $0; c.dnsType = type; c.dnsServer = ResolverAddress.canonical(server) ?? ""; return c }
+        }
+    }
+
+    /// How the tun carries packets: the stack and the MTU (0: the engine's default).
+    func setTun(stack: String, mtu: Int) async {
+        await edit("tun") { try self.update { var c = $0; c.tunStack = stack; c.tunMTU = mtu; return c } }
+    }
+
     /// Where traffic that matches no list goes; `tunnel` names a tunnel for the tunnel action (nil: the selected one).
     func setFinal(_ a: Action, tunnel: String? = nil) async {
         await edit("final") { try self.update { try $0.settingFinal(a, tunnel: tunnel) } }

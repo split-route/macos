@@ -35,6 +35,93 @@ final class ServerFormTests: XCTestCase {
         XCTAssertNil(fromVless["uuid"])
     }
 
+    func testWireGuardPeersReservedBytesAndEmptyExtraPeers() throws {
+        var o = ServerForm.blank("wireguard")
+        ServerForm.setList(&o, ["address"], "10.0.0.2/32")
+        ServerForm.setString(&o, ["private_key"], "k")
+        ServerForm.setString(&o, ["peers", "0", "address"], "a.example.com")
+        ServerForm.setString(&o, ["peers", "0", "public_key"], "pub")
+        ServerForm.setList(&o, ["peers", "0", "reserved"], "1, 2, 3", ints: true)
+        XCTAssertEqual(o["peers"].flatMap { ($0 as? [[String: Any]])?.first?["reserved"] as? [Int] }, [1, 2, 3], "numbers, not text")
+        XCTAssertNil(ServerForm.problem("wireguard", o))
+        ServerForm.setList(&o, ["peers", "0", "reserved"], "1, 2", ints: true)
+        XCTAssertNotNil(ServerForm.problem("wireguard", o), "two bytes are not three")
+        ServerForm.setList(&o, ["peers", "0", "reserved"], "1, 2, 300", ints: true)
+        XCTAssertNotNil(ServerForm.problem("wireguard", o))
+        ServerForm.setList(&o, ["peers", "0", "reserved"], "1, 2, x", ints: true)
+        XCTAssertNotNil(ServerForm.problem("wireguard", o), "text stays text until fixed, and is refused")
+        ServerForm.setList(&o, ["peers", "0", "reserved"], "", ints: true)
+        XCTAssertNil(ServerForm.problem("wireguard", o))
+        // A second peer: shown by its section, checked when it has an address, dropped when empty.
+        let names = ServerForm.sections("wireguard").map(\.title)
+        XCTAssertEqual(names.filter { $0.hasPrefix("Peer ") }, ["Peer 2", "Peer 3", "Peer 4"])
+        let peer3 = try XCTUnwrap(ServerForm.sections("wireguard").first { $0.title == "Peer 3" })
+        XCTAssertFalse(peer3.fields[0].visible(o), "peer 3 waits for peer 2's address")
+        ServerForm.setString(&o, ["peers", "1", "address"], "b.example.com")
+        XCTAssertTrue(peer3.fields[0].visible(o))
+        XCTAssertEqual(ServerForm.problem("wireguard", o), "Peer 2: the port must be a number from 1 to 65535.")
+        ServerForm.setInt(&o, ["peers", "1", "port"], "51821")
+        XCTAssertEqual(ServerForm.problem("wireguard", o), "Peer 2: the public key is empty.")
+        ServerForm.setString(&o, ["peers", "1", "public_key"], "pub2")
+        XCTAssertNil(ServerForm.problem("wireguard", o))
+        ServerForm.setString(&o, ["peers", "2", "allowed_ips"], "x") // a peer 3 nobody filled in but a stray key
+        var empty = o
+        empty = ServerForm.normalized(empty)
+        XCTAssertEqual((empty["peers"] as? [Any])?.count, 2, "an extra peer with no address or key is dropped")
+    }
+
+    func testShadowTLSIsAnObjectOfTheOptionsForTheFourProtocols() throws {
+        for kind in ["shadowsocks", "vmess", "trojan", "vless"] {
+            XCTAssertTrue(ServerForm.sections(kind).contains { $0.title == "ShadowTLS" && $0.tab == .security }, kind)
+        }
+        for kind in ["socks", "http", "ssh", "hysteria2", "tuic", "anytls", "snell", "wireguard", "openconnect"] {
+            XCTAssertFalse(ServerForm.sections(kind).contains { $0.title == "ShadowTLS" }, kind)
+        }
+        var o = try options(#"{"type":"shadowsocks","server":"s.example.com","server_port":8388,"method":"aes-128-gcm","password":"p"}"#)
+        let field = try XCTUnwrap(ServerForm.sections("shadowsocks").first { $0.title == "ShadowTLS" }?.fields.first)
+        XCTAssertEqual(ServerForm.current(field, o), "", "off")
+        ServerForm.choose(field, "3", in: &o)
+        XCTAssertEqual(ServerForm.value(o, ["shadowtls", "version"]) as? Int, 3)
+        XCTAssertTrue(ServerForm.bool(o, ["udp_over_tcp"]), "Shadowsocks behind ShadowTLS needs UDP over TCP: turned on with it")
+        XCTAssertEqual(ServerForm.current(field, o), "3")
+        XCTAssertNotNil(ServerForm.problem("shadowsocks", o), "no server name yet")
+        ServerForm.setString(&o, ["shadowtls", "server_name"], "cloud.example.com")
+        XCTAssertEqual(ServerForm.problem("shadowsocks", o), "ShadowTLS version 3 needs a password.")
+        ServerForm.setString(&o, ["shadowtls", "password"], "pw")
+        XCTAssertNil(ServerForm.problem("shadowsocks", o))
+        ServerForm.setBool(&o, ["udp_over_tcp"], false)
+        XCTAssertNotNil(ServerForm.problem("shadowsocks", o), "UDP over TCP turned off again")
+        ServerForm.setBool(&o, ["udp_over_tcp"], true)
+        ServerForm.choose(field, "1", in: &o)
+        XCTAssertEqual(ServerForm.value(o, ["shadowtls", "password"]) as? String, "pw", "the other fields stay when the version changes")
+        ServerForm.setString(&o, ["shadowtls", "server_name"], "bad/name")
+        XCTAssertNotNil(ServerForm.problem("shadowsocks", o))
+        ServerForm.choose(field, "", in: &o)
+        XCTAssertNil(o["shadowtls"], "Off removes the whole object")
+        // Changing the protocol to one that can't be behind ShadowTLS drops the object (the engine refuses it there).
+        ServerForm.choose(field, "2", in: &o)
+        let socks = ServerForm.converted(o, to: "socks")
+        XCTAssertNil(socks["shadowtls"])
+        XCTAssertNotNil(ServerForm.converted(o, to: "trojan")["shadowtls"], "but to another that can")
+    }
+
+    func testTLSInlineCertificatesAreLinesAndPairUp() throws {
+        var o = try options(#"{"type":"trojan","server":"a","server_port":443,"password":"p","tls":{"enabled":true}}"#)
+        let pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+        ServerForm.setPEM(&o, ["tls", "certificate"], pem + "\n")
+        XCTAssertEqual(ServerForm.value(o, ["tls", "certificate"]) as? [String], ["-----BEGIN CERTIFICATE-----", "MIIB", "-----END CERTIFICATE-----"])
+        XCTAssertEqual(ServerForm.pem(o, ["tls", "certificate"]), pem.trimmingCharacters(in: .newlines))
+        ServerForm.setPEM(&o, ["tls", "client_certificate"], pem)
+        XCTAssertNotNil(ServerForm.problem("trojan", o), "a client certificate needs its key")
+        ServerForm.setPEM(&o, ["tls", "client_key"], "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----")
+        XCTAssertNil(ServerForm.problem("trojan", o))
+        ServerForm.setPEM(&o, ["tls", "certificate"], "  \n")
+        XCTAssertNil(ServerForm.value(o, ["tls", "certificate"]), "empty text removes the key")
+        let titles = ServerForm.sections("trojan").flatMap(\.fields).map(\.title)
+        XCTAssertTrue(titles.contains("CA certificate (PEM)") && titles.contains("Client certificate (PEM)") && titles.contains("Client key (PEM)"))
+        XCTAssertFalse(ServerForm.sections("trojan").flatMap(\.fields).contains { $0.path.last.map { $0.hasSuffix("_path") && $0 != "tcp_multi_path" } == true }, "no field names a file (Multipath TCP names none)")
+    }
+
     func testEditsChangeOnlyTheirKeyAndKeepTheRestAndTheIntegers() throws {
         var o = try options(vless)
         ServerForm.setString(&o, ["tls", "server_name"], "new.example.com")

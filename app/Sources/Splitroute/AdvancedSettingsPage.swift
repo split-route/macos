@@ -11,6 +11,8 @@ struct AdvancedSettingsPage: View {
     @AppStorage(Prefs.testURL) private var testURL = Prefs.defaultTestURL
     @AppStorage(Prefs.testCustomURL) private var testCustomURL = ""
     @State private var editingURL = false
+    @State private var editingResolver = false
+    @State private var editingMTU = false
     @State private var confirmUninstall = false
 
     private static func fingerprintLabel(_ f: String) -> String {
@@ -21,7 +23,7 @@ struct AdvancedSettingsPage: View {
     var body: some View {
         SettingsPage("Advanced") {
             if model.status == nil { ServiceUnavailable() }
-            if model.status != nil { traffic; engine; testSection }
+            if model.status != nil { traffic; engine; network; testSection }
             service // always shown: a service that is not running is restarted from here
         }
         .confirmationDialog("Uninstall the Splitroute service?", isPresented: $confirmUninstall) {
@@ -63,6 +65,73 @@ struct AdvancedSettingsPage: View {
                 SelectMenu(title: Self.fingerprintLabel(model.config?.tlsFingerprint ?? ""), options: [""] + Config.tlsFingerprints,
                            label: Self.fingerprintLabel, selected: model.config?.tlsFingerprint ?? "") { v in Task { await model.setTLSFingerprint(v) } }
                     .disabled(model.busy)
+            }
+        }
+    }
+
+    // MARK: Network
+
+    private static let dnsTypeLabels = ["": "UDP", "tcp": "TCP", "tls": "TLS (DoT)", "https": "HTTPS (DoH)", "quic": "QUIC (DoQ)"]
+    private static let resolverPresets = ["", "8.8.8.8", "9.9.9.9"]
+    private static let resolverLabels = ["": "Cloudflare (1.1.1.1)", "8.8.8.8": "Google (8.8.8.8)", "9.9.9.9": "Quad9 (9.9.9.9)"]
+    private static let customResolver = "Custom…"
+    private static let stackLabels = ["": "System", "gvisor": "gVisor", "mixed": "Mixed"]
+    private static let mtuPresets = [0, 1280, 1400, 1500, 9000]
+    private static let customMTU = -1
+
+    private var dnsType: String { model.config?.dnsType ?? "" }
+    private var dnsServer: String { model.config?.dnsServer ?? "" }
+    private var tunMTU: Int { model.config?.tunMTU ?? 0 }
+
+    @ViewBuilder private var network: some View {
+        SettingsSection("Network") {
+            FormRow("DNS server",
+                    detail: (model.serviceOutdated ? "Applies after the service is updated. " : "")
+                        + "What the tunnel asks to look up names. TLS, HTTPS and QUIC need a resolver whose certificate names its address; Cloudflare, Google and Quad9 have one.",
+                    error: model.error("dns")) {
+                HStack(spacing: Space.s) {
+                    SelectMenu(title: Self.dnsTypeLabels[dnsType] ?? dnsType, options: Config.dnsTypes, label: { Self.dnsTypeLabels[$0] ?? $0 }, selected: dnsType) { v in
+                        Task { await model.setDNS(type: v, server: dnsServer) }
+                    }
+                    .disabled(model.busy)
+                    SelectMenu(title: Self.resolverPresets.contains(dnsServer) ? Self.resolverLabels[dnsServer] ?? dnsServer : "Custom (\(dnsServer))",
+                               options: Self.resolverPresets + [Self.customResolver], label: { Self.resolverLabels[$0] ?? $0 },
+                               selected: Self.resolverPresets.contains(dnsServer) ? dnsServer : Self.customResolver) { v in
+                        if v == Self.customResolver { editingResolver = true } else { Task { await model.setDNS(type: dnsType, server: v) } }
+                    }
+                    .disabled(model.busy)
+                }
+                .sheet(isPresented: $editingResolver) {
+                    ValueSheet(title: "DNS server", prompt: "1.1.1.1", note: "An IP address, like 1.1.1.1 or 2606:4700:4700::1111. Not a name.",
+                               current: dnsServer, check: { ResolverAddress.canonical($0) == nil ? "Enter an IP address, like 1.1.1.1." : nil }) { v in
+                        Task { await model.setDNS(type: dnsType, server: v) }
+                    }
+                    .glassSheet()
+                }
+            }
+            Hairline()
+            FormRow("Network stack",
+                    detail: (model.serviceOutdated ? "Applies after the service is updated. " : "")
+                        + "How packets are carried. gVisor and Mixed use more CPU than System. The MTU is the largest packet; leave it on Default unless a network needs it.",
+                    error: model.error("tun")) {
+                HStack(spacing: Space.s) {
+                    SelectMenu(title: Self.stackLabels[model.config?.tunStack ?? ""] ?? "System", options: Config.tunStacks, label: { Self.stackLabels[$0] ?? $0 },
+                               selected: model.config?.tunStack ?? "") { v in Task { await model.setTun(stack: v, mtu: tunMTU) } }
+                        .disabled(model.busy)
+                    SelectMenu(title: tunMTU == 0 ? "MTU: Default" : "MTU: \(tunMTU)", options: Self.mtuPresets + [Self.customMTU],
+                               label: { $0 == 0 ? "Default" : $0 == Self.customMTU ? "Custom…" : "\($0)" },
+                               selected: Self.mtuPresets.contains(tunMTU) ? tunMTU : Self.customMTU) { v in
+                        if v == Self.customMTU { editingMTU = true } else { Task { await model.setTun(stack: model.config?.tunStack ?? "", mtu: v) } }
+                    }
+                    .disabled(model.busy)
+                }
+                .sheet(isPresented: $editingMTU) {
+                    ValueSheet(title: "MTU", prompt: "1500", note: "A number from 1280 to 9000.", current: tunMTU == 0 ? "" : String(tunMTU),
+                               check: { Int($0.trimmingCharacters(in: .whitespaces)).map { (1280...9000).contains($0) } == true ? nil : "Enter a number from 1280 to 9000." }) { v in
+                        Task { await model.setTun(stack: model.config?.tunStack ?? "", mtu: Int(v.trimmingCharacters(in: .whitespaces)) ?? 0) }
+                    }
+                    .glassSheet()
+                }
             }
         }
     }
@@ -152,6 +221,44 @@ enum TestMethod: String, CaseIterable {
         case .icmp: "Server ping time. Not available while the kill switch is on."
         case .connect: "A request through the server."
         }
+    }
+}
+
+/// Asks for one value and saves it only when `check` finds nothing wrong with it (a custom DNS address, an MTU).
+struct ValueSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let prompt: String
+    let note: String
+    let current: String
+    let check: (String) -> String?
+    let save: (String) -> Void
+    @State private var text = ""
+    @State private var error: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: Space.s) {
+                Text(title).font(TypeScale.bodyStrong)
+                TextField(title, text: $text, prompt: Text(prompt).foregroundColor(.secondary))
+                    .labelsHidden().textFieldStyle(.plain).multilineTextAlignment(.leading).fieldBox().onSubmit(commit)
+                Text(note).font(TypeScale.secondary).foregroundStyle(Palette.inkSecondary.color)
+            }
+            .padding(Space.xl)
+            SheetButtons(error: error) {
+                Button("Cancel", role: .cancel) { dismiss() }.buttonStyle(OutlineButtonStyle()).keyboardShortcut(.cancelAction)
+                Button("Save", action: commit).buttonStyle(SolidButtonStyle()).keyboardShortcut(.defaultAction)
+                    .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .frame(width: 440)
+        .onAppear { text = current }
+    }
+
+    private func commit() {
+        if let problem = check(text) { error = problem; return }
+        save(text)
+        dismiss()
     }
 }
 

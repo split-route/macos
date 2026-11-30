@@ -72,11 +72,19 @@ struct Config: Equatable {
     var blockIPv6 = true
     /// The browser handshake servers that use TLS get when they chose none; "" is each server's own.
     var tlsFingerprint = ""
+    /// How the tunnels' own DNS lookups are made: the transport ("" is UDP) and the resolver's address in canonical text ("" is
+    /// 1.1.1.1; see `ResolverAddress`), and how the tun carries packets: the stack ("" is the system one) and the MTU (0: default).
+    var dnsType = ""
+    var dnsServer = ""
+    var tunStack = ""
+    var tunMTU = 0
     /// The routing profiles (by name, in order) and the active one: `lists` are the active profile's; the default route
     /// (`finalAction`, `finalTunnel`) is global.
     var profiles = ["Default"]
     var activeProfile = "Default"
     static let tlsFingerprints = ["chrome", "firefox", "safari", "edge", "ios", "android", "random"]
+    static let dnsTypes = ["", "tcp", "tls", "https", "quic"]
+    static let tunStacks = ["", "gvisor", "mixed"]
 }
 
 struct ListCount: Decodable, Equatable {
@@ -134,6 +142,9 @@ struct Tunnel: Identifiable, Equatable {
     var remotes: [String]?
     /// OpenVPN: the server used in place of the profile's ("host" or "host:port"); empty when there is none.
     var serverOverride = ""
+    /// The server this one connects to its own server through (a chain; see `ChainRules`), by row ID and name; nil: directly.
+    var viaID: Int64?
+    var viaName: String?
     var needsAuth: Bool
     var keyEncrypted: Bool
     var state: TunnelState

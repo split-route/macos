@@ -43,6 +43,11 @@ extension Config {
     func validate() throws {
         if let b = baseURL, !b.isEmpty, !b.hasPrefix("https://") { throw StoreError("The release address must be https.") }
         if finalAction == .none { throw StoreError("The default route must go direct, be blocked or use a server.") }
+        if !Config.dnsTypes.contains(dnsType) { throw StoreError("\"\(dnsType)\" is not a DNS type.") }
+        // The only text stored is the canonical one, so what the service is sent is what it accepts.
+        if !dnsServer.isEmpty && ResolverAddress.canonical(dnsServer) != dnsServer { throw StoreError("The DNS server must be an IP address, like 1.1.1.1.") }
+        if !Config.tunStacks.contains(tunStack) { throw StoreError("\"\(tunStack)\" is not a network stack.") }
+        if tunMTU != 0 && !(1280...9000).contains(tunMTU) { throw StoreError("The MTU must be from 1280 to 9000.") }
         if !tlsFingerprint.isEmpty && !Config.tlsFingerprints.contains(tlsFingerprint) { throw StoreError("\"\(tlsFingerprint)\" is not a known TLS fingerprint.") }
         if let t = finalTunnel, !t.isEmpty {
             if finalAction != .tunnel { throw StoreError("Only the server action can name a server.") }

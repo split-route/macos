@@ -232,6 +232,234 @@ final class StoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".v\(before)"), "a rebuild leaves a copy to go back to")
     }
 
+    /// Migration 28 adds the DNS and TUN settings to a database at version 27: every old value stays, the new ones are the defaults,
+    /// the schema refuses a second spelling of a default, and what is set survives a read and a write.
+    func testDNSAndTunSettingsArriveAtTheirDefaultsAndKeepEveryOldValue() throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent("db.sqlite").path
+        let q = try DatabaseQueue(path: path)
+        XCTAssertGreaterThanOrEqual(Schema.migrations.count, 28, "this test is about migration 28")
+        try q.write { db in
+            for m in Schema.migrations.prefix(27) {
+                if m.contains(Schema.foreignKeysOff) { try db.execute(sql: "PRAGMA foreign_keys = OFF") }
+                try db.execute(sql: m)
+                try db.execute(sql: "PRAGMA foreign_keys = ON")
+            }
+            try db.execute(sql: "PRAGMA user_version = 27")
+            try db.execute(sql: "INSERT INTO settings (id, created_at, migrated_from) VALUES (1, 'then', 'test')") // the app creates this row after migrating
+            try db.execute(sql: """
+                UPDATE settings SET routing_on = 0, kill_switch = 1, kill_switch_lan = 0, bootstrap = '9.9.9.9', block_quic = 1, block_stun = 1,
+                    block_ipv6 = 0, tls_fingerprint = 'firefox', final_action = 'direct'
+                """)
+        }
+        try q.close()
+        let s = try Store(path: path)
+        XCTAssertEqual(try s.queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") }, Schema.migrations.count)
+        var c = try s.config()
+        XCTAssertEqual([c.dnsType, c.dnsServer, c.tunStack], ["", "", ""])
+        XCTAssertEqual(c.tunMTU, 0)
+        XCTAssertFalse(c.routingOn); XCTAssertTrue(c.blockQUIC); XCTAssertTrue(c.blockSTUN); XCTAssertFalse(c.blockIPv6)
+        XCTAssertEqual(c.tlsFingerprint, "firefox"); XCTAssertEqual(c.finalAction, .direct)
+        XCTAssertEqual(try s.killSwitch(), Store.KillSwitch(on: true, lan: false))
+        XCTAssertEqual(try s.bootstrap(), "9.9.9.9")
+        // A set value survives the read and write every update does (a column missing from the write would reset it).
+        try s.update { var c = $0; c.dnsType = "tls"; c.dnsServer = "2606:4700:4700::1111"; c.tunStack = "mixed"; c.tunMTU = 1500; return c }
+        try s.update { var c = $0; c.blockQUIC = false; return c } // an unrelated edit afterwards
+        c = try s.config()
+        XCTAssertEqual([c.dnsType, c.dnsServer, c.tunStack], ["tls", "2606:4700:4700::1111", "mixed"])
+        XCTAssertEqual(c.tunMTU, 1500)
+        XCTAssertFalse(c.blockQUIC)
+        // The schema's own checks (a second line of defense behind Config.validate).
+        for (column, value) in [("dns_type", "'udp'"), ("dns_type", "'TLS'"), ("tun_stack", "'system'"), ("tun_stack", "'lwip'"), ("tun_mtu", "1279"), ("tun_mtu", "9001"), ("dns_server", "'\(String(repeating: "1", count: 46))'")] {
+            XCTAssertThrowsError(try s.queue.write { try $0.execute(sql: "UPDATE settings SET \(column) = \(value)") }, "\(column) = \(value)")
+        }
+        XCTAssertNoThrow(try s.queue.write { try $0.execute(sql: "UPDATE settings SET tun_mtu = 9000, dns_type = 'quic'") })
+        // A stored address that isn't canonical (a hand edit, a raw write) reads as the default and never stops the settings loading.
+        try s.queue.write { try $0.execute(sql: "UPDATE settings SET dns_server = 'abc'") }
+        XCTAssertEqual(try s.config().dnsServer, "")
+        // A bootstrap the service would refuse (a zone) reads as automatic, and can't be set.
+        try s.queue.write { try $0.execute(sql: "UPDATE settings SET bootstrap = 'fe80::1%en0'") }
+        XCTAssertEqual(try s.bootstrap(), "")
+        XCTAssertThrowsError(try s.setBootstrap("fe80::1%en0"))
+        XCTAssertThrowsError(try s.setBootstrap("dns.example.com"))
+        XCTAssertNoThrow(try s.setBootstrap("9.9.9.9"))
+        XCTAssertNoThrow(try s.setBootstrap("system"))
+        // Config.validate says the same in words.
+        for bad in [{ (c: inout Config) in c.dnsType = "udp" }, { $0.dnsType = "TLS" }, { $0.dnsServer = "dns.example.com" }, { $0.dnsServer = "1.1.1.1:53" }, { $0.dnsServer = " 1.1.1.1" },
+                    { $0.dnsServer = "fe80::1%en0" }, { $0.dnsServer = "2606:4700:4700:0:0:0:0:1111" }, { $0.tunStack = "system" }, { $0.tunStack = "lwip" },
+                    { $0.tunMTU = 1279 }, { $0.tunMTU = 9001 }, { $0.dnsServer = "127.0.0.1" }] as [(inout Config) -> Void] {
+            var x = Config(); bad(&x)
+            XCTAssertThrowsError(try x.validate())
+        }
+        var ok = Config(); ok.dnsType = "https"; ok.dnsServer = "8.8.8.8"; ok.tunStack = "gvisor"; ok.tunMTU = 9000
+        XCTAssertNoThrow(try ok.validate())
+    }
+
+    // MARK: Chains (migration 29)
+
+    /// Migration 29 adds `via_tunnel_id` to a version-28 database: every old value stays, the column is NULL, and the schema refuses a
+    /// server that goes through itself and deleting a server others go through.
+    func testChainColumnArrivesEmptyAndTheSchemaGuardsIt() throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent("db.sqlite").path
+        let q = try DatabaseQueue(path: path)
+        XCTAssertEqual(Schema.migrations.count, 29, "this test is about migration 29")
+        let sha = String(repeating: "d", count: 64)
+        try q.write { db in
+            for m in Schema.migrations.prefix(28) { try db.execute(sql: m) }
+            try db.execute(sql: "PRAGMA user_version = 28")
+            try db.execute(sql: "INSERT INTO settings (id, created_at, migrated_from) VALUES (1, 'then', 'test')")
+            try db.execute(sql: "UPDATE settings SET dns_type = 'tls', dns_server = '9.9.9.9', tun_stack = 'mixed', tun_mtu = 1500, routing_on = 0")
+            for (i, name) in ["One", "Two"].enumerated() {
+                try db.execute(sql: """
+                    INSERT INTO tunnels (id, name, kind, source_sha256, remotes, position, created_at, updated_at, country, country_at)
+                    VALUES (\(i + 1), '\(name)', 'vless', '\(sha)', 'a:1', \(i), 'x', 'x', 'DE', 5)
+                    """)
+            }
+        }
+        try q.close()
+        let s = try Store(path: path)
+        XCTAssertEqual(try s.queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") }, 29)
+        let ts = try s.tunnels()
+        XCTAssertEqual(ts.map(\.name), ["One", "Two"])
+        XCTAssertEqual(ts.map(\.country), ["DE", "DE"], "old values stay")
+        XCTAssertEqual(ts.map(\.viaID), [nil, nil])
+        let c = try s.config()
+        XCTAssertEqual([c.dnsType, c.dnsServer, c.tunStack], ["tls", "9.9.9.9", "mixed"], "migration 28's settings survive 29")
+        XCTAssertFalse(c.routingOn)
+        let indexes = try s.queue.read { try String.fetchAll($0, sql: "SELECT name FROM sqlite_master WHERE type = 'index'") }
+        XCTAssertTrue(indexes.contains("tunnels_via"))
+        // The schema's own guards, behind the validator.
+        XCTAssertThrowsError(try s.queue.write { try $0.execute(sql: "UPDATE tunnels SET via_tunnel_id = id WHERE id = 1") }, "a server through itself")
+        XCTAssertThrowsError(try s.queue.write { try $0.execute(sql: "UPDATE tunnels SET via_tunnel_id = 99 WHERE id = 1") }, "a server that doesn't exist")
+        try s.queue.write { try $0.execute(sql: "UPDATE tunnels SET via_tunnel_id = 2 WHERE id = 1") }
+        XCTAssertThrowsError(try s.queue.write { try $0.execute(sql: "DELETE FROM tunnels WHERE id = 2") }, "deleting a server others go through")
+        XCTAssertNoThrow(try s.queue.write { try $0.execute(sql: "DELETE FROM tunnels WHERE id IN (1, 2)") }, "both at once is fine: checked when the statement ends")
+    }
+
+    func chainStore(_ kinds: [String]) throws -> (Store, [StoreTunnel]) {
+        let s = try newStore()
+        let ts = try s.addTunnels(kinds.enumerated().map { tunnel("S\($0.offset)", kind: $0.element, sha: String(repeating: String($0.offset), count: 64)) }).tunnels
+        return (s, ts)
+    }
+
+    func testChainRulesAreEnforcedOnEveryWrite() throws {
+        let (s, t) = try chainStore(["vless", "trojan", "vmess", "shadowsocks", "vless", "ssh", "wireguard", "hysteria2"])
+        try s.setVia(t[0].id, t[1].id) // vless through trojan
+        XCTAssertEqual(try s.tunnels().first { $0.id == t[0].id }?.viaID, t[1].id)
+        try s.setVia(t[0].id, nil)
+        XCTAssertNil(try s.tunnels().first { $0.id == t[0].id }?.viaID)
+        XCTAssertThrowsError(try s.setVia(t[0].id, t[0].id), "itself")
+        try s.setVia(t[0].id, t[1].id)
+        XCTAssertThrowsError(try s.setVia(t[1].id, t[0].id)) { XCTAssertTrue("\($0)".contains("itself"), "a loop of two: \($0)") }
+        try s.setVia(t[1].id, t[2].id)
+        XCTAssertThrowsError(try s.setVia(t[2].id, t[0].id), "a loop of three")
+        try s.setVia(t[2].id, t[3].id) // 0 → 1 → 2 → 3: three hops
+        XCTAssertThrowsError(try s.setVia(t[3].id, t[4].id), "a fourth hop") // 0 → 1 → 2 → 3 → 4
+        XCTAssertThrowsError(try s.setVia(t[4].id, t[5].id), "a vless server through an ssh server")
+        XCTAssertThrowsError(try s.setVia(t[4].id, t[6].id), "through WireGuard")
+        XCTAssertThrowsError(try s.setVia(t[7].id, t[4].id), "a Hysteria2 server through another")
+        XCTAssertThrowsError(try s.setVia(t[4].id, 12345), "through a server that doesn't exist") { e in
+            XCTAssertFalse("\(e)".contains("FOREIGN KEY") || "\(e)".contains("constraint"), "a message, not SQLite's text: \(e)")
+        }
+        XCTAssertThrowsError(try s.updateTunnel(t[4].id, name: "S4", via: .some(12345))) { e in
+            XCTAssertTrue("\(e)".contains("no longer exists"), "\(e)")
+        }
+        XCTAssertThrowsError(try s.setVia(t[4].id, t[4].id)) { XCTAssertTrue("\($0)".contains("itself"), "\($0)") }
+        // The write that changes a protocol is checked too: a hop that becomes a QUIC server breaks the chain, and nothing is stored.
+        XCTAssertThrowsError(try s.updateTunnel(t[1].id, name: "S1", kind: "hysteria2", source: (String(repeating: "a", count: 64), ["x:1"], "")))
+        XCTAssertEqual(try s.tunnels().first { $0.id == t[1].id }?.kind, "trojan")
+        XCTAssertThrowsError(try s.updateTunnel(t[0].id, name: "S0", kind: "ssh", source: (String(repeating: "b", count: 64), ["x:1"], "")), "a chained server that becomes ssh")
+        XCTAssertNoThrow(try s.updateTunnel(t[1].id, name: "S1", kind: "vmess", source: (String(repeating: "c", count: 64), ["x:1"], "")), "to another allowed protocol")
+        let nodes = try s.tunnels().map { ChainRules.Node(id: $0.id, name: $0.name, kind: $0.kind, via: $0.viaID) }
+        XCTAssertFalse(ChainRules.canGo(t[3].id, through: t[0].id, in: nodes), "the menu doesn't offer what would loop")
+        XCTAssertTrue(ChainRules.canGo(t[4].id, through: t[0].id, in: nodes) == false, "nor what would make four hops")
+    }
+
+    /// The provider changes a server's protocol (same name): the update stores the new protocol, so the chain rules see it. A hop that
+    /// becomes a QUIC server refuses the whole update, with the reason, and nothing changes.
+    func testASubscriptionUpdateThatChangesAProtocolIsCheckedAgainstTheChains() throws {
+        let s = try newStore()
+        let g = try s.addTunnels([tunnel("H", kind: "vless", sha: String(repeating: "1", count: 64))], subscription: "Sub")
+        let hop = g.tunnels[0]
+        let c = try s.addTunnels([tunnel("C", kind: "trojan", sha: String(repeating: "2", count: 64))]).tunnels[0]
+        try s.setVia(c.id, hop.id)
+        var changed = hop
+        changed.kind = "hysteria2"
+        changed.sha = String(repeating: "9", count: 64)
+        XCTAssertThrowsError(try s.sync(subscription: try XCTUnwrap(g.subscription).id, Store.Sync(update: [changed])) { _ in }) { e in
+            XCTAssertTrue((e as? StoreError)?.message.contains("can't be applied") == true, "\(e)")
+        }
+        let after = try XCTUnwrap(try s.tunnels().first { $0.id == hop.id })
+        XCTAssertEqual([after.kind, after.sha], ["vless", hop.sha], "nothing changed")
+        // A change to another protocol a chain allows is stored, so the row says what the options say.
+        changed.kind = "vmess"
+        _ = try s.sync(subscription: try XCTUnwrap(g.subscription).id, Store.Sync(update: [changed])) { _ in }
+        XCTAssertEqual(try s.tunnels().first { $0.id == hop.id }?.kind, "vmess")
+    }
+
+    func testAServerOthersGoThroughCantBeRemovedAndTheMessageNamesThem() throws {
+        let (s, t) = try chainStore(["vless", "trojan", "vmess"])
+        try s.setVia(t[0].id, t[1].id)
+        try s.setVia(t[2].id, t[1].id)
+        XCTAssertThrowsError(try s.removeTunnel(t[1].id)) { e in
+            XCTAssertTrue("\(e)".contains("S0") && "\(e)".contains("S2"), "names the servers that go through it: \(e)")
+            XCTAssertFalse("\(e)".contains("FOREIGN KEY"), "a message, not SQLite's text")
+        }
+        try s.removeTunnel(t[0].id)
+        try s.setVia(t[2].id, nil)
+        XCTAssertNoThrow(try s.removeTunnel(t[1].id))
+    }
+
+    func testRemovingASubscriptionWhoseServersGoThroughEachOther() throws {
+        let s = try newStore()
+        let inside = try s.addTunnels([tunnel("A", kind: "vless", sha: String(repeating: "1", count: 64)), tunnel("B", kind: "trojan", sha: String(repeating: "2", count: 64))], subscription: "Sub")
+        let (a, b) = (inside.tunnels[0], inside.tunnels[1])
+        try s.setVia(a.id, b.id)
+        let outsider = try s.addTunnels([tunnel("C", kind: "vmess", sha: String(repeating: "3", count: 64))]).tunnels[0]
+        try s.setVia(outsider.id, b.id)
+        XCTAssertThrowsError(try s.removeSubscription(try XCTUnwrap(inside.subscription).id)) { XCTAssertTrue("\($0)".contains("C"), "\($0)") }
+        try s.setVia(outsider.id, nil)
+        XCTAssertNoThrow(try s.removeSubscription(try XCTUnwrap(inside.subscription).id), "A through B, both in the group: removes cleanly")
+        XCTAssertEqual(try s.tunnels().map(\.name), ["C"])
+    }
+
+    func testASubscriptionUpdateKeepsAServerOthersGoThrough() throws {
+        let s = try newStore()
+        let g = try s.addTunnels([tunnel("A", kind: "vless", sha: String(repeating: "1", count: 64)), tunnel("B", kind: "trojan", sha: String(repeating: "2", count: 64)),
+                                  tunnel("D", kind: "vmess", sha: String(repeating: "4", count: 64))], subscription: "Sub")
+        let (a, b, d) = (g.tunnels[0], g.tunnels[1], g.tunnels[2])
+        let sub = try XCTUnwrap(g.subscription).id
+        let c = try s.addTunnels([tunnel("C", kind: "vmess", sha: String(repeating: "3", count: 64))]).tunnels[0]
+        try s.setVia(a.id, b.id)           // inside the group: A through B
+        try s.setVia(c.id, d.id)           // outside: C through D, and D through
+        // The provider drops A and B (inside the group, A through B): both go, in one statement, whatever the order.
+        for (i, swapped) in [false, true].enumerated() {
+            let pair = try s.addTunnels([tunnel("X", kind: "vless", sha: String(repeating: "7", count: 64)), tunnel("Y", kind: "trojan", sha: String(repeating: "8", count: 64))], subscription: "Pair\(i)")
+            try s.setVia(pair.tunnels[0].id, pair.tunnels[1].id)
+            let ids = pair.tunnels.map(\.id)
+            var keptIDs: Set<Int64> = []
+            _ = try s.sync(subscription: try XCTUnwrap(pair.subscription).id, Store.Sync(remove: swapped ? ids.reversed() : ids), kept: { keptIDs = $0 }) { _ in }
+            XCTAssertTrue(keptIDs.isEmpty)
+            XCTAssertFalse(try s.tunnels().contains { ids.contains($0.id) }, "X through Y, both dropped (listed \(swapped ? "Y first" : "X first")): both go")
+        }
+        // The provider drops D, which C (outside the group) goes through: D is kept, with its name unchanged, and so is whatever D goes through.
+        var keptIDs: Set<Int64> = []
+        _ = try s.sync(subscription: sub, Store.Sync(remove: [d.id]), kept: { keptIDs = $0 }) { _ in }
+        XCTAssertEqual(keptIDs, [d.id])
+        XCTAssertTrue(try s.tunnels().contains { $0.id == d.id })
+        XCTAssertEqual(try s.tunnels().first { $0.id == c.id }?.viaID, d.id)
+        // Dropping B (A goes through B and A stays) keeps B; dropping both A and B is fine.
+        keptIDs = []
+        _ = try s.sync(subscription: sub, Store.Sync(remove: [b.id]), kept: { keptIDs = $0 }) { _ in }
+        XCTAssertEqual(keptIDs, [b.id], "A stays, so the server it goes through stays")
+        keptIDs = []
+        _ = try s.sync(subscription: sub, Store.Sync(remove: [a.id, b.id]), kept: { keptIDs = $0 }) { _ in }
+        XCTAssertTrue(keptIDs.isEmpty)
+        XCTAssertFalse(try s.tunnels().contains { $0.id == a.id || $0.id == b.id })
+        XCTAssertTrue(try s.tunnels().contains { $0.id == d.id })
+    }
+
     /// Migration 24: the default route is global again. The active profile's becomes the global one, and the profiles' own are cleared so
     /// they can't block deleting a server.
     func testTheDefaultRouteMovesBackToSettingsFromTheActiveProfile() throws {

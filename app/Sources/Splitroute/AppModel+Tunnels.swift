@@ -82,7 +82,7 @@ extension AppModel {
     /// the way it checks an import, so a server it would refuse is refused here, not when the connection starts. A changed
     /// OpenVPN server reconnects a running one; `connect` also connects it. Returns what is wrong, or nil.
     func saveServer(_ t: Tunnel, name: String, kind: String, options: ServerForm.Options?, secrets: TunnelSecrets?, remember: Bool,
-                    serverOverride: String, connect: Bool) async -> String? {
+                    serverOverride: String, via: Int64?? = nil, connect: Bool) async -> String? {
         if options != nil, serviceOutdated { return Self.outdatedService }
         var located = false
         do {
@@ -108,7 +108,7 @@ extension AppModel {
             // doesn't match its stored hash), like a subscription update.
             let staged = files.tunnelFile(st).appendingPathExtension("new")
             defer { try? FileManager.default.removeItem(at: staged) }
-            try store.updateTunnel(st.id, name: name, kind: source == nil ? nil : kind, serverOverride: st.isOpenVPN ? spec : nil, source: source) {
+            try store.updateTunnel(st.id, name: name, kind: source == nil ? nil : kind, serverOverride: st.isOpenVPN ? spec : nil, via: via, source: source) {
                 if let data { try files.writePrivate(data, to: staged) }
             }
             if data != nil { _ = try FileManager.default.replaceItemAt(files.tunnelFile(st), withItemAt: staged) }
@@ -387,9 +387,17 @@ extension AppModel {
         if one == nil, group == nil, errors["test"] == nil, vpnOn { Task { await self.smartApplyAfterTest() } } // Auto Select: move to the fastest
     }
 
+    /// The servers `t` may be made to go through: the ones that would break no chain rule (not itself, no loop, at most three hops,
+    /// only VLESS, VMess, Trojan and Shadowsocks). Empty for a protocol that can't go through another server.
+    func viaChoices(for t: Tunnel) -> [ViaChoice] {
+        guard ChainRules.protocols.contains(t.protocolName), let all = try? store?.tunnels() else { return [] }
+        let nodes = all.map { ChainRules.Node(id: $0.id, name: $0.name, kind: $0.kind, via: $0.viaID) }
+        return all.filter { $0.id != t.rowID && ChainRules.canGo(t.rowID, through: $0.id, in: nodes) }.map { ViaChoice(id: $0.id, name: $0.name) }
+    }
+
     /// Tests a proxy server with the options in the edit dialog, saved or not. They go to the service as one more server for
     /// the length of the test (its own ID, nothing stored) and are dropped after, so the real server is never touched.
-    func testDraft(_ t: Tunnel, kind: String, options: ServerForm.Options) async -> TunnelTest {
+    func testDraft(_ t: Tunnel, kind: String, options: ServerForm.Options, via: Int64? = nil) async -> TunnelTest {
         if serviceOutdated { return .failed("Service too old", detail: "Restart the service (Settings → General), then test again.") }
         guard let link else { return .failed("Not ready", detail: nil) }
         let data: Data, wire: WireTunnel
@@ -400,7 +408,8 @@ extension AppModel {
             let (rows, datas) = try nodes(parsed)
             guard rows.count == 1, rows[0].kind == kind else { return .failed("Not valid", detail: parsed.skipped?.first?.reason ?? "The engine can't run these options.") }
             data = datas[0]
-            wire = WireTunnel(id: "t\(t.rowID)-trial", name: "Trial \(t.rowID)", protocol: kind, options: try JSONDecoder().decode(JSONValue.self, from: data), needsAuth: false)
+            wire = WireTunnel(id: "t\(t.rowID)-trial", name: "Trial \(t.rowID)", protocol: kind, options: try JSONDecoder().decode(JSONValue.self, from: data), needsAuth: false,
+                              via: via.map { "t\($0)" }) // the trial goes through the chain it will have, so "connect" measures that
         } catch { return .failed("Not valid", detail: error.localizedDescription) }
         // `testing` stays off: it is the Servers page's own test state (its spinners and disabled buttons), and this test
         // is the dialog's; it writes no `testResults` either, so the rows don't change.
@@ -766,8 +775,9 @@ extension AppModel {
             do { try files.writePrivate(data, to: newFile(t)) } catch { dropNew(); throw error }
         }
         var wrote: [Int64] = []
+        var keptByRoute: Set<Int64> = [] // dropped by the provider, but another server goes through it: kept, never deleted from under it
         do {
-            _ = try store.sync(subscription: sub.id, sy) { added in
+            _ = try store.sync(subscription: sub.id, sy, kept: { keptByRoute = $0 }) { added in
                 for (i, t) in added.enumerated() {
                     wrote.append(t.id)
                     try files.writeTunnelSource(t, addData[i])
@@ -783,12 +793,12 @@ extension AppModel {
             guard let t = byID[id] else { continue }
             _ = try? FileManager.default.replaceItemAt(files.tunnelFile(t), withItemAt: newFile(t)) // the hash check refuses it until the next update if this fails
         }
-        for id in sy.remove { files.removeTunnelFiles(id); SavedCredentials.delete(id); forgetSession(id) }
+        for id in sy.remove where !keptByRoute.contains(id) { files.removeTunnelFiles(id); SavedCredentials.delete(id); forgetSession(id) }
         files.saveUsage(sub.id, usage)
         res.added = sy.add.count
         res.updated = sy.update.count
-        res.removed = sy.remove.count
-        res.kept = kept == 0 ? nil : kept
+        res.removed = sy.remove.count - keptByRoute.count
+        res.kept = kept + keptByRoute.count == 0 ? nil : kept + keptByRoute.count
         return res
     }
 
